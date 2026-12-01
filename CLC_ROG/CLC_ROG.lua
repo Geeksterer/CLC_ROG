@@ -2,12 +2,29 @@ local ADDON_NAME = (...) or "CLC_ROG"
 local ADDON_VERSION = GetAddOnMetadata(ADDON_NAME, "Version") or ""
 local ADDON_AUTHOR  = GetAddOnMetadata(ADDON_NAME, "Author") or ""
 
-local FONT_MAIN  = "Fonts\\FRIZQT__.TTF"
-local FONT_TIMER = "Fonts\\SKURRI.TTF"
-local FONT_CP    = "Fonts\\SKURRI.TTF"
 local ICON_NONE  = "None"
-
+local TRACK_ENGI = "Engineering Gloves"
 local HANDS_SLOT = 10
+
+----- Built-in Blizzard Fonts (WoW 3.3.5a) -----
+local BLIZZARD_FONTS = {
+	{ key = "Skurri",        name = "Skurri",        path = "Fonts\\SKURRI.TTF" },
+	{ key = "FrizQuadrata",  name = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF" },
+	{ key = "ArialNarrow",   name = "Arial Narrow",  path = "Fonts\\ARIALN.TTF" },
+	{ key = "Morpheus",      name = "Morpheus",      path = "Fonts\\MORPHEUS.TTF" },
+}
+
+local FONT_BY_KEY = {}
+local FONT_PREVIEW_OBJECTS = {}
+for i = 1, #BLIZZARD_FONTS do
+	local f = BLIZZARD_FONTS[i]
+	FONT_BY_KEY[f.key] = f
+	local fontObj = CreateFont("CLCROG_FontPreview_" .. f.key)
+	fontObj:SetFont(f.path, 13, "")
+	fontObj:SetTextColor(1, 1, 1)
+	fontObj:SetJustifyH("LEFT")
+	FONT_PREVIEW_OBJECTS[f.key] = fontObj
+end
 
 ----- Spell Database (ID-backed so icons & names work across all specs) -----
 local function BuildSpell(id)
@@ -58,6 +75,7 @@ local S = {
 	Dismantle      = BuildSpell(51722),
 	Blind          = BuildSpell(2094),
 	KidneyShot     = BuildSpell(8643),
+	Stealth        = BuildSpell(1784),
 
 	-- Engineering Gloves Buffs
 	HyperspeedAccel = BuildSpell(54758),
@@ -69,7 +87,7 @@ local ENGI_GLOVE_ENCHANTS = {
 	[3603] = false,                  -- Hand-Mounted Pyro Rocket (45s CD, no player buff)
 }
 
--- Map spell name -> metadata for dropdown lookups
+-- Map spell name -> metadata for icon lookups
 local SPELL_BY_NAME = {}
 for _, data in pairs(S) do
 	if data.name ~= "" then
@@ -77,13 +95,25 @@ for _, data in pairs(S) do
 	end
 end
 
--- Spells that display an active player buff duration on wing icons before switching to cooldown
+-- Spells tracked as pure player maintenance buffs (bright when down, timer when up)
+local BUFF_MAINTENANCE = {
+	[S.SliceAndDice.name]   = true,
+	[S.HungerForBlood.name] = true,
+}
+
+-- Spells tracked as target maintenance debuffs
+local DEBUFF_MAINTENANCE = {
+	[S.ExposeArmor.name] = { playerOnly = false },
+	[S.Rupture.name]     = { playerOnly = true },
+	[S.Garrote.name]     = { playerOnly = true },
+}
+
+-- Cooldown spells that display an active player buff duration first before switching to cooldown
 local ACTIVE_BUFF_MAP = {
 	[S.KillingSpree.name]   = S.KillingSpree.name,
 	[S.BladeFlurry.name]    = S.BladeFlurry.name,
 	[S.AdrenalineRush.name] = S.AdrenalineRush.name,
 	[S.ColdBlood.name]      = S.ColdBlood.name,
-	[S.HungerForBlood.name] = S.HungerForBlood.name,
 	[S.ShadowDance.name]    = S.ShadowDance.name,
 	[S.Tricks.name]         = S.Tricks.name,
 	[S.Vanish.name]         = S.Overkill.name, -- Shows 20s Overkill buff after Vanish
@@ -91,6 +121,7 @@ local ACTIVE_BUFF_MAP = {
 	[S.CloakOfShadows.name] = S.CloakOfShadows.name,
 	[S.Evasion.name]        = S.Evasion.name,
 	[S.Sprint.name]         = S.Sprint.name,
+	[S.Stealth.name]        = S.Stealth.name,
 }
 
 -- Raid-wide bleeds that satisfy Hunger for Blood
@@ -116,36 +147,6 @@ do
 	end
 end
 
-local COMBAT_CDS = {
-	S.KillingSpree.name,
-	S.BladeFlurry.name,
-	S.AdrenalineRush.name,
-}
-
-local ASSASSINATION_CDS = {
-	S.ColdBlood.name,
-	S.HungerForBlood.name,
-}
-
-local SUBTLETY_CDS = {
-	S.Preparation.name,
-	S.Shadowstep.name,
-	S.ShadowDance.name,
-}
-
-local SHARED_CDS = {
-	S.Tricks.name,
-	S.Vanish.name,
-	S.Feint.name,
-	S.CloakOfShadows.name,
-	S.Evasion.name,
-	S.Sprint.name,
-	S.Kick.name,
-	S.Dismantle.name,
-	S.Blind.name,
-	S.KidneyShot.name,
-}
-
 ----- Locals -----
 local currentSpec = "combat"
 local updateTimer = 0
@@ -153,6 +154,9 @@ local isRogue = false
 local hasEngiGloves = false
 local engiGloveBuffName = nil
 local engiGloveTexture = nil
+local spellbookTabs = {} -- Dynamically populated with all usable Rogue abilities for current spec
+local optionsBuilt = false
+local activeOptionsTab = 1
 
 ----- Main Frame (222 x 96: Energy top bar + 70x70 Priority + 70x70 Combo Points + 2x2 34x34 Timers) -----
 local CLCROG = CreateFrame("Button", "CLCROG_MainFrame", UIParent)
@@ -176,6 +180,15 @@ CLCROG:SetClampedToScreen(true)
 _G["CLCROG"] = CLCROG
 
 ----- Utility Functions -----
+local function GetSelectedFontEntry()
+	local key = (CLCROG_Settings and CLCROG_Settings.Font) or "Skurri"
+	return FONT_BY_KEY[key] or BLIZZARD_FONTS[1]
+end
+
+local function GetSelectedFontPath()
+	return GetSelectedFontEntry().path
+end
+
 local function FormatTime(seconds)
 	if seconds >= 3600 then
 		return string.format("%dh", math.floor(seconds / 3600))
@@ -198,18 +211,59 @@ local function GetActiveSpecKey()
 	return "combat"
 end
 
+local function GetDefaultOuterCDs(specKey)
+	if specKey == "assassination" then
+		return {
+			CD1_One = S.ColdBlood.name,
+			CD1_Two = S.Vanish.name,
+			CD2_One = S.Tricks.name,
+			CD2_Two = S.Feint.name,
+		}
+	elseif specKey == "subtlety" then
+		return {
+			CD1_One = S.Preparation.name,
+			CD1_Two = S.Shadowstep.name,
+			CD2_One = S.Vanish.name,
+			CD2_Two = S.Tricks.name,
+		}
+	else
+		return {
+			CD1_One = S.KillingSpree.name,
+			CD1_Two = S.BladeFlurry.name,
+			CD2_One = S.AdrenalineRush.name,
+			CD2_Two = S.Tricks.name,
+		}
+	end
+end
+
+local function GetDefaultInnerTimers()
+	return {
+		T1 = S.SliceAndDice.name,
+		T2 = S.CloakOfShadows.name,
+		T3 = S.Dismantle.name,
+		T4 = S.ExposeArmor.name,
+	}
+end
+
 local function GetSpecCDTable()
 	if not CLCROG_Settings or not CLCROG_Settings.CD then return nil end
 	local key = GetActiveSpecKey()
-	if not CLCROG_Settings.CD[key] then
-		CLCROG_Settings.CD[key] = {
-			CD1_One = S.Tricks.name,
-			CD1_Two = S.Vanish.name,
-			CD2_One = S.Feint.name,
-			CD2_Two = S.CloakOfShadows.name,
-		}
+	if type(CLCROG_Settings.CD[key]) ~= "table" then
+		CLCROG_Settings.CD[key] = GetDefaultOuterCDs(key)
 	end
 	return CLCROG_Settings.CD[key]
+end
+
+local function GetSpecTimersTable()
+	if not CLCROG_Settings then return nil end
+	if type(CLCROG_Settings.TimersCfg) ~= "table" then
+		CLCROG_Settings.TimersCfg = {}
+	end
+	local key = GetActiveSpecKey()
+	if type(CLCROG_Settings.TimersCfg[key]) ~= "table" then
+		CLCROG_Settings.TimersCfg[key] = GetDefaultInnerTimers()
+	end
+	return CLCROG_Settings.TimersCfg[key]
 end
 
 local function GetPlayerBuffRemaining(spellName)
@@ -280,6 +334,56 @@ local function GetSpecIdleIcon()
 	return S.SinisterStrike.icon
 end
 
+-- Check out-of-range state for Killing Spree (10yd enemy) and Tricks of the Trade (20yd friendly)
+local function IsAbilityOutOfRange(spellName)
+	if spellName == S.KillingSpree.name then
+		if UnitCanAttack("player", "target") and not UnitIsDead("target") then
+			return IsSpellInRange(S.KillingSpree.name, "target") == 0
+		end
+		return false
+	elseif spellName == S.Tricks.name then
+		local units = { "target", "focus", "targettarget" }
+		for i = 1, #units do
+			local u = units[i]
+			if UnitExists(u) and UnitIsFriend("player", u) and (not UnitIsUnit("player", u)) and (not UnitIsDeadOrGhost(u)) then
+				return IsSpellInRange(S.Tricks.name, u) == 0
+			end
+		end
+		return false
+	end
+	return false
+end
+
+-- Dynamically scan Rogue spellbook tabs (Assassination, Combat, Subtlety) for all usable active abilities
+local function ScanRogueSpellbook()
+	spellbookTabs = {}
+	local numTabs = GetNumSpellTabs() or 0
+	for tab = 2, numTabs do
+		local tabName, _, offset, numSpells = GetSpellTabInfo(tab)
+		if tabName and offset and numSpells and numSpells > 0 then
+			local seen = {}
+			local list = {}
+			for i = offset + 1, offset + numSpells do
+				local spellName, spellRank = GetSpellName(i, BOOKTYPE_SPELL)
+				if spellName and not seen[spellName] then
+					local isPassive = IsPassiveSpell(i, BOOKTYPE_SPELL)
+					if (not isPassive) and spellRank ~= "Passive" then
+						seen[spellName] = true
+						table.insert(list, spellName)
+					end
+				end
+			end
+			if #list > 0 then
+				table.sort(list)
+				table.insert(spellbookTabs, {
+					name = tabName,
+					spells = list,
+				})
+			end
+		end
+	end
+end
+
 local function RefreshEngineeringGloves()
 	hasEngiGloves = false
 	engiGloveBuffName = nil
@@ -296,7 +400,6 @@ local function RefreshEngineeringGloves()
 		engiGloveBuffName = ENGI_GLOVE_ENCHANTS[enchantID] or nil
 		engiGloveTexture = GetInventoryItemTexture("player", HANDS_SLOT) or S.HyperspeedAccel.icon
 	elseif enable == 1 then
-		-- Fallback for any other on-use glove tinker/enchant
 		hasEngiGloves = true
 		engiGloveBuffName = S.HyperspeedAccel.name
 		engiGloveTexture = GetInventoryItemTexture("player", HANDS_SLOT) or S.HyperspeedAccel.icon
@@ -410,7 +513,6 @@ local function CreateGlassButton(parent, size, isIconButton, timerFontSize, coun
 		frame.Icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
 		frame.Icon:SetTexCoord(0.04, 0.96, 0.04, 0.96)
 	else
-		-- Deep obsidian gradient so grey and bright yellow Combo Point digits pop sharply
 		frame.BaseGrad = frame:CreateTexture(nil, "ARTWORK")
 		frame.BaseGrad:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
 		frame.BaseGrad:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
@@ -464,16 +566,19 @@ local function CreateGlassButton(parent, size, isIconButton, timerFontSize, coun
 	frame.Overlay:SetFrameLevel(frame:GetFrameLevel() + 2)
 
 	if isIconButton then
+		frame.TimerFontSize = timerFontSize or 18
+		frame.CountFontSize = countFontSize or 10
+
 		frame.Time = frame.Overlay:CreateFontString(nil, "OVERLAY")
 		frame.Time:SetPoint("CENTER", frame.Overlay, "CENTER", 0, 0)
 		frame.Time:SetJustifyH("CENTER")
-		frame.Time:SetFont(FONT_TIMER, timerFontSize or 18, "THICKOUTLINE")
+		frame.Time:SetFont(GetSelectedFontPath(), frame.TimerFontSize, "THICKOUTLINE")
 		frame.Time:SetTextColor(1.0, 0.90, 0.0)
 
 		frame.Count = frame.Overlay:CreateFontString(nil, "OVERLAY")
 		frame.Count:SetPoint("BOTTOMRIGHT", frame.Overlay, "BOTTOMRIGHT", -2, 2)
 		frame.Count:SetJustifyH("RIGHT")
-		frame.Count:SetFont(FONT_MAIN, countFontSize or 10, "OUTLINE")
+		frame.Count:SetFont(GetSelectedFontPath(), frame.CountFontSize, "OUTLINE")
 	end
 
 	return frame
@@ -490,7 +595,7 @@ end
 CLCROG.UnlockHint = CLCROG:CreateFontString(nil, "OVERLAY")
 CLCROG.UnlockHint:SetPoint("TOP", CLCROG, "BOTTOM", 0, -2)
 CLCROG.UnlockHint:SetJustifyH("CENTER")
-CLCROG.UnlockHint:SetFont(FONT_MAIN, 10, "OUTLINE")
+CLCROG.UnlockHint:SetFont(GetSelectedFontPath(), 10, "OUTLINE")
 CLCROG.UnlockHint:SetTextColor(0.25, 1.0, 0.40)
 CLCROG.UnlockHint:SetText("UNLOCKED - Drag to move")
 
@@ -538,7 +643,7 @@ CLCROG.Energy.Overlay:SetFrameLevel(CLCROG.Energy:GetFrameLevel() + 2)
 CLCROG.Energy.Text = CLCROG.Energy.Overlay:CreateFontString(nil, "OVERLAY")
 CLCROG.Energy.Text:SetPoint("CENTER", CLCROG.Energy.Overlay, "CENTER", 0, 0)
 CLCROG.Energy.Text:SetJustifyH("CENTER")
-CLCROG.Energy.Text:SetFont(FONT_MAIN, 13, "OUTLINE")
+CLCROG.Energy.Text:SetFont(GetSelectedFontPath(), 13, "OUTLINE")
 CLCROG.Energy.Text:SetTextColor(1, 1, 1)
 
 -- Bottom-Left Priority Queue Button (70 x 70 square)
@@ -548,7 +653,7 @@ CLCROG.Icon = CLCROG.PriorityFrame.Icon
 
 CLCROG.PoolText = CLCROG.PriorityFrame.Overlay:CreateFontString(nil, "OVERLAY")
 CLCROG.PoolText:SetPoint("CENTER", CLCROG.PriorityFrame.Overlay, "CENTER", 0, 0)
-CLCROG.PoolText:SetFont(FONT_TIMER, 18, "THICKOUTLINE")
+CLCROG.PoolText:SetFont(GetSelectedFontPath(), 18, "THICKOUTLINE")
 CLCROG.PoolText:SetTextColor(1.0, 0.90, 0.0)
 CLCROG.PoolText:SetText("")
 
@@ -573,10 +678,10 @@ CLCROG.CPTextFrame:SetScale(1.85)
 CLCROG.CPText = CLCROG.CPTextFrame:CreateFontString(nil, "OVERLAY")
 CLCROG.CPText:SetPoint("CENTER", CLCROG.CPTextFrame, "CENTER", 0, -1)
 CLCROG.CPText:SetJustifyH("CENTER")
-CLCROG.CPText:SetFont(FONT_CP, 32, "THICKOUTLINE")
+CLCROG.CPText:SetFont(GetSelectedFontPath(), 32, "THICKOUTLINE")
 CLCROG.CPText:SetText("0")
 
--- Bottom-Right 2x2 Mini-Timer & Utility Buttons (each 34 x 34 square, 18pt bold yellow timers)
+-- Bottom-Right 2x2 Tracking Buttons (each 34 x 34 square, 18pt bold yellow timers)
 CLCROG.Timer1 = CreateGlassButton(CLCROG, 34, true, 18, 10)
 CLCROG.Timer1:SetPoint("TOPLEFT", CLCROG.CPBox, "TOPRIGHT", 3, 0)
 
@@ -662,12 +767,46 @@ CLCROG.TargetCast:SetBackdropColor(0, 0, 0, 0.65)
 CLCROG.TargetCast.Name = CLCROG.TargetCast:CreateFontString(nil, "OVERLAY")
 CLCROG.TargetCast.Name:SetPoint("LEFT", CLCROG.TargetCast, "LEFT", 4, 0)
 CLCROG.TargetCast.Name:SetJustifyH("LEFT")
-CLCROG.TargetCast.Name:SetFont(FONT_MAIN, 10, "OUTLINE")
+CLCROG.TargetCast.Name:SetFont(GetSelectedFontPath(), 10, "OUTLINE")
 
 CLCROG.TargetCast.Time = CLCROG.TargetCast:CreateFontString(nil, "OVERLAY")
 CLCROG.TargetCast.Time:SetPoint("RIGHT", CLCROG.TargetCast, "RIGHT", -4, 0)
 CLCROG.TargetCast.Time:SetJustifyH("RIGHT")
-CLCROG.TargetCast.Time:SetFont(FONT_MAIN, 10, "OUTLINE")
+CLCROG.TargetCast.Time:SetFont(GetSelectedFontPath(), 10, "OUTLINE")
+
+local ALL_ICON_BUTTONS = {
+	CLCROG.PriorityFrame,
+	CLCROG.Timer1, CLCROG.Timer2, CLCROG.Timer3, CLCROG.Timer4,
+	CLCROG.CD1.One, CLCROG.CD1.Two, CLCROG.CD2.One, CLCROG.CD2.Two,
+}
+
+local function ApplySelectedFont()
+	local path = GetSelectedFontPath()
+	CLCROG.CPText:SetFont(path, 32, "THICKOUTLINE")
+	CLCROG.PoolText:SetFont(path, 18, "THICKOUTLINE")
+	CLCROG.Energy.Text:SetFont(path, 13, "OUTLINE")
+	CLCROG.TargetCast.Name:SetFont(path, 10, "OUTLINE")
+	CLCROG.TargetCast.Time:SetFont(path, 10, "OUTLINE")
+	CLCROG.UnlockHint:SetFont(path, 10, "OUTLINE")
+
+	for i = 1, #ALL_ICON_BUTTONS do
+		local btn = ALL_ICON_BUTTONS[i]
+		if btn.Time then
+			btn.Time:SetFont(path, btn.TimerFontSize or 18, "THICKOUTLINE")
+		end
+		if btn.Count then
+			btn.Count:SetFont(path, btn.CountFontSize or 10, "OUTLINE")
+		end
+	end
+
+	-- Preview the active font on the Font dropdown label itself
+	if CLCROG_OptionsPanel_FontDD then
+		local ddText = _G[CLCROG_OptionsPanel_FontDD:GetName() .. "Text"]
+		if ddText then
+			ddText:SetFont(path, 12, "")
+		end
+	end
+end
 
 ----- Minimap Button (Killing Spree Icon) -----
 local CLCROG_Minimap = CreateFrame("Button", "CLCROG_MinimapButton", Minimap)
@@ -764,7 +903,216 @@ CLCROG_Minimap:SetScript("OnLeave", function()
 	GameTooltip:Hide()
 end)
 
------ Options Panel Metadata & Layout Sync -----
+----- Tabbed Options Panel Builder (General Options + Abilities) -----
+local generalPage, abilitiesPage, tabBtnGeneral, tabBtnAbilities
+
+local function StyleTabButton(btn, isActive)
+	if isActive then
+		btn:SetBackdropColor(0.18, 0.19, 0.23, 0.95)
+		btn:SetBackdropBorderColor(0.85, 0.72, 0.20, 0.95)
+		btn.Label:SetTextColor(1.0, 0.88, 0.15)
+	else
+		btn:SetBackdropColor(0.08, 0.08, 0.10, 0.80)
+		btn:SetBackdropBorderColor(0.35, 0.35, 0.40, 0.80)
+		btn.Label:SetTextColor(0.75, 0.75, 0.78)
+	end
+end
+
+local function SelectOptionsTab(tabIndex)
+	activeOptionsTab = tabIndex
+	if not generalPage or not abilitiesPage then return end
+	CloseDropDownMenus()
+
+	if tabIndex == 1 then
+		generalPage:Show()
+		abilitiesPage:Hide()
+		StyleTabButton(tabBtnGeneral, true)
+		StyleTabButton(tabBtnAbilities, false)
+	else
+		generalPage:Hide()
+		abilitiesPage:Show()
+		StyleTabButton(tabBtnGeneral, false)
+		StyleTabButton(tabBtnAbilities, true)
+	end
+end
+
+local function CreateOptionsTabButton(parent, name, labelText, width)
+	local btn = CreateFrame("Button", name, parent)
+	btn:SetWidth(width)
+	btn:SetHeight(24)
+	btn:SetBackdrop({
+		bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+		tile = false,
+		tileSize = 1,
+		edgeSize = 1,
+		insets = { left = 1, right = 1, top = 1, bottom = 1 },
+	})
+	btn.Label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	btn.Label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+	btn.Label:SetText(labelText)
+	return btn
+end
+
+local function CreateLabeledDropdown(parent, name, labelText, width)
+	local dd = CreateFrame("Frame", name, parent, "UIDropDownMenuTemplate")
+	UIDropDownMenu_SetWidth(dd, width or 150)
+	local lbl = dd:CreateFontString(name .. "Label", "ARTWORK", "GameFontHighlight")
+	lbl:SetPoint("BOTTOMLEFT", dd, "TOPLEFT", 20, 2)
+	lbl:SetText(labelText)
+	return dd
+end
+
+local function BuildTabbedOptionsUI()
+	if optionsBuilt or not CLCROG_OptionsPanel then return end
+	optionsBuilt = true
+
+	local panel = CLCROG_OptionsPanel
+
+	-- Tab Buttons under header
+	tabBtnGeneral = CreateOptionsTabButton(panel, "CLCROG_TabGeneral", "General Options", 130)
+	tabBtnGeneral:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -42)
+	tabBtnGeneral:SetScript("OnClick", function() SelectOptionsTab(1) end)
+
+	tabBtnAbilities = CreateOptionsTabButton(panel, "CLCROG_TabAbilities", "Abilities", 110)
+	tabBtnAbilities:SetPoint("LEFT", tabBtnGeneral, "RIGHT", 6, 0)
+	tabBtnAbilities:SetScript("OnClick", function() SelectOptionsTab(2) end)
+
+	local tabLine = panel:CreateTexture(nil, "ARTWORK")
+	tabLine:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -68)
+	tabLine:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -68)
+	tabLine:SetHeight(1)
+	tabLine:SetTexture(0.45, 0.45, 0.50, 0.70)
+
+	-- Tab 1 Container: General Options
+	generalPage = CreateFrame("Frame", "CLCROG_GeneralPage", panel)
+	generalPage:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -74)
+	generalPage:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, 46)
+
+	-- Tab 2 Container: Abilities
+	abilitiesPage = CreateFrame("Frame", "CLCROG_AbilitiesPage", panel)
+	abilitiesPage:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -74)
+	abilitiesPage:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, 46)
+
+	-- Hide unused Visibility dropdown from original XML
+	if CLCROG_OptionsPanel_ViewDD then
+		CLCROG_OptionsPanel_ViewDD:Hide()
+	end
+
+	-- Reparent General controls onto General Options page
+	local generalLeft = {
+		{ frame = CLCROG_OptionsPanel_Castbar,    y = -6 },
+		{ frame = CLCROG_OptionsPanel_Priority,   y = -32 },
+		{ frame = CLCROG_OptionsPanel_GCD,        y = -58 },
+		{ frame = CLCROG_OptionsPanel_CP,         y = -84 },
+		{ frame = CLCROG_OptionsPanel_Energy,     y = -110 },
+		{ frame = CLCROG_OptionsPanel_Timers,     y = -136 },
+		{ frame = CLCROG_OptionsPanel_UseRupture, y = -174 },
+		{ frame = CLCROG_OptionsPanel_ExposeDuty, y = -200 },
+	}
+	for i = 1, #generalLeft do
+		local entry = generalLeft[i]
+		if entry.frame then
+			entry.frame:SetParent(generalPage)
+			entry.frame:ClearAllPoints()
+			entry.frame:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 0, entry.y)
+		end
+	end
+
+	if CLCROG_OptionsPanel_Locked then
+		CLCROG_OptionsPanel_Locked:SetParent(generalPage)
+		CLCROG_OptionsPanel_Locked:ClearAllPoints()
+		CLCROG_OptionsPanel_Locked:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 265, -6)
+	end
+	if CLCROG_OptionsPanel_MinimapShow then
+		CLCROG_OptionsPanel_MinimapShow:SetParent(generalPage)
+		CLCROG_OptionsPanel_MinimapShow:ClearAllPoints()
+		CLCROG_OptionsPanel_MinimapShow:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 265, -32)
+	end
+
+	-- Font Dropdown (with live Blizzard font preview) on General Options page
+	local fontDD = CreateLabeledDropdown(generalPage, "CLCROG_OptionsPanel_FontDD", "Addon Font", 150)
+	fontDD:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 250, -82)
+
+	if CLCROG_OptionsPanel_Scale then
+		CLCROG_OptionsPanel_Scale:SetParent(generalPage)
+		CLCROG_OptionsPanel_Scale:ClearAllPoints()
+		CLCROG_OptionsPanel_Scale:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 274, -132)
+	end
+	if CLCROG_OptionsPanel_Trans then
+		CLCROG_OptionsPanel_Trans:SetParent(generalPage)
+		CLCROG_OptionsPanel_Trans:ClearAllPoints()
+		CLCROG_OptionsPanel_Trans:SetPoint("TOPLEFT", generalPage, "TOPLEFT", 274, -164)
+	end
+
+	-- Reparent Outer Cooldown Wing controls onto Abilities page
+	local outerHeader = abilitiesPage:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	outerHeader:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 0, -4)
+	outerHeader:SetText("Outer Cooldown Wings (Saved Per Spec)")
+
+	if CLCROG_OptionsPanel_CD1 then
+		CLCROG_OptionsPanel_CD1:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD1:ClearAllPoints()
+		CLCROG_OptionsPanel_CD1:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 0, -24)
+	end
+	if CLCROG_OptionsPanel_CD1_One then
+		CLCROG_OptionsPanel_CD1_One:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD1_One:ClearAllPoints()
+		CLCROG_OptionsPanel_CD1_One:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", -15, -68)
+		UIDropDownMenu_SetWidth(CLCROG_OptionsPanel_CD1_One, 155)
+	end
+	if CLCROG_OptionsPanel_CD1_Two then
+		CLCROG_OptionsPanel_CD1_Two:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD1_Two:ClearAllPoints()
+		CLCROG_OptionsPanel_CD1_Two:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", -15, -116)
+		UIDropDownMenu_SetWidth(CLCROG_OptionsPanel_CD1_Two, 155)
+	end
+
+	if CLCROG_OptionsPanel_CD2 then
+		CLCROG_OptionsPanel_CD2:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD2:ClearAllPoints()
+		CLCROG_OptionsPanel_CD2:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 230, -24)
+	end
+	if CLCROG_OptionsPanel_CD2_One then
+		CLCROG_OptionsPanel_CD2_One:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD2_One:ClearAllPoints()
+		CLCROG_OptionsPanel_CD2_One:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 215, -68)
+		UIDropDownMenu_SetWidth(CLCROG_OptionsPanel_CD2_One, 155)
+	end
+	if CLCROG_OptionsPanel_CD2_Two then
+		CLCROG_OptionsPanel_CD2_Two:SetParent(abilitiesPage)
+		CLCROG_OptionsPanel_CD2_Two:ClearAllPoints()
+		CLCROG_OptionsPanel_CD2_Two:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 215, -116)
+		UIDropDownMenu_SetWidth(CLCROG_OptionsPanel_CD2_Two, 155)
+	end
+
+	-- Divider between Outer Wings and Inner 2x2 Tracking Buttons
+	local midLine = abilitiesPage:CreateTexture(nil, "ARTWORK")
+	midLine:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 0, -158)
+	midLine:SetPoint("TOPRIGHT", abilitiesPage, "TOPRIGHT", 0, -158)
+	midLine:SetHeight(1)
+	midLine:SetTexture(0.40, 0.40, 0.45, 0.55)
+
+	-- Inner 2x2 Tracking Dropdowns (4 buttons)
+	local innerHeader = abilitiesPage:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	innerHeader:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 0, -168)
+	innerHeader:SetText("Inner Tracking Buttons - 2x2 Grid (Saved Per Spec)")
+
+	local t1DD = CreateLabeledDropdown(abilitiesPage, "CLCROG_OptionsPanel_T1", "Top-Left Slot", 155)
+	t1DD:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", -15, -206)
+
+	local t2DD = CreateLabeledDropdown(abilitiesPage, "CLCROG_OptionsPanel_T2", "Top-Right Slot", 155)
+	t2DD:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 215, -206)
+
+	local t3DD = CreateLabeledDropdown(abilitiesPage, "CLCROG_OptionsPanel_T3", "Bottom-Left Slot", 155)
+	t3DD:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", -15, -254)
+
+	local t4DD = CreateLabeledDropdown(abilitiesPage, "CLCROG_OptionsPanel_T4", "Bottom-Right Slot", 155)
+	t4DD:SetPoint("TOPLEFT", abilitiesPage, "TOPLEFT", 215, -254)
+
+	SelectOptionsTab(1)
+end
+
 local function ApplyOptionsPanelMetadata()
 	if not CLCROG_OptionsPanel then return end
 
@@ -790,19 +1138,6 @@ local function ApplyOptionsPanelMetadata()
 				end
 			end
 		end
-	end
-
-	-- HUD is always visible on Rogues; hide the unused Visibility dropdown and tighten spacing
-	if CLCROG_OptionsPanel_ViewDD then
-		CLCROG_OptionsPanel_ViewDD:Hide()
-	end
-	if CLCROG_OptionsPanel_Scale then
-		CLCROG_OptionsPanel_Scale:ClearAllPoints()
-		CLCROG_OptionsPanel_Scale:SetPoint("TOPLEFT", CLCROG_OptionsPanel, "TOPLEFT", 348, -104)
-	end
-	if CLCROG_OptionsPanel_Trans then
-		CLCROG_OptionsPanel_Trans:ClearAllPoints()
-		CLCROG_OptionsPanel_Trans:SetPoint("TOPLEFT", CLCROG_OptionsPanel, "TOPLEFT", 348, -134)
 	end
 end
 
@@ -844,57 +1179,7 @@ function CLCROG_UpdatePosition()
 	UpdateMinimapPosition()
 end
 
------ Cooldown & Mini-Timer Slot Updaters (18pt bold yellow timers) -----
-local function UpdateCooldownSlot(slotFrame, spellName)
-	if not spellName or spellName == ICON_NONE then
-		slotFrame:SetAlpha(0)
-		return
-	end
-
-	local data = SPELL_BY_NAME[spellName]
-	local texture = (data and data.icon) or GetSpellTexture(spellName)
-	if not texture then
-		slotFrame:SetAlpha(0)
-		return
-	end
-
-	slotFrame:SetAlpha(1)
-	slotFrame.Icon:SetTexture(texture)
-	slotFrame.Count:SetText("")
-
-	-- 1. Check active player buff first (bright icon + green bevel + 18pt bold yellow timer)
-	local buffName = ACTIVE_BUFF_MAP[spellName]
-	if buffName then
-		local buffRem = GetPlayerBuffRemaining(buffName)
-		if buffRem > 0 then
-			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
-			slotFrame.Time:SetTextColor(1.0, 0.92, 0.0)
-			slotFrame.Time:SetText(FormatTime(buffRem))
-			slotFrame.BevelTop:SetTexture(0.25, 1.0, 0.35, 0.90)
-			slotFrame.BevelLeft:SetTexture(0.25, 1.0, 0.35, 0.75)
-			return
-		end
-	end
-
-	ResetButtonBevel(slotFrame)
-
-	-- 2. Check spell cooldown (ignore 1.0s GCD)
-	local start, duration, enabled = GetSpellCooldown(spellName)
-	if start and start > 0 and duration and duration > 1.5 and enabled == 1 then
-		local rem = (start + duration) - GetTime()
-		if rem > 0 then
-			slotFrame.Icon:SetVertexColor(0.38, 0.38, 0.38, 1)
-			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
-			slotFrame.Time:SetText(FormatTime(rem))
-			return
-		end
-	end
-
-	-- 3. Ready
-	slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
-	slotFrame.Time:SetText("")
-end
-
+----- Unified Ability Slot Updater (Works for all 4 Outer + 4 Inner Buttons) -----
 local function UpdateEngineeringGlovesSlot(slotFrame)
 	if not hasEngiGloves then
 		slotFrame:SetAlpha(0)
@@ -937,30 +1222,152 @@ local function UpdateEngineeringGlovesSlot(slotFrame)
 	slotFrame.Time:SetText("")
 end
 
-local function SetMaintenanceTimer(frame, spellData, rem, countText)
-	frame:SetAlpha(1)
-	ResetButtonBevel(frame)
-	frame.Icon:SetTexture(spellData.icon)
-	frame.Count:SetText(countText or "")
-	frame.Count:SetTextColor(0.2, 1.0, 0.2)
-
-	if rem > 0 then
-		frame.Icon:SetVertexColor(0.42, 0.42, 0.42, 1)
-		frame.Time:SetTextColor(1.0, 0.90, 0.0)
-		frame.Time:SetText(string.format("%d", math.ceil(rem)))
-	else
-		frame.Icon:SetVertexColor(1, 1, 1, 1)
-		frame.Time:SetText("")
+local function UpdateTrackedSlot(slotFrame, abilityName, hasEnemy, dpStacks, dpRem)
+	if not abilityName or abilityName == ICON_NONE or abilityName == "" then
+		slotFrame:SetAlpha(0)
+		return
 	end
-end
 
-local function SetIdleTargetTimer(frame, spellData)
-	frame:SetAlpha(0.35)
-	ResetButtonBevel(frame)
-	frame.Icon:SetTexture(spellData.icon)
-	frame.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
-	frame.Time:SetText("")
-	frame.Count:SetText("")
+	-- Special: Engineering Gloves
+	if abilityName == TRACK_ENGI then
+		UpdateEngineeringGlovesSlot(slotFrame)
+		return
+	end
+
+	-- Special: Deadly Poison debuff & stack tracker
+	if abilityName == S.DeadlyPoison.name then
+		slotFrame:SetAlpha(1)
+		ResetButtonBevel(slotFrame)
+		slotFrame.Icon:SetTexture(S.DeadlyPoison.icon)
+		if hasEnemy and dpRem > 0 then
+			slotFrame.Icon:SetVertexColor(0.42, 0.42, 0.42, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+			slotFrame.Time:SetText(string.format("%d", math.ceil(dpRem)))
+			slotFrame.Count:SetText(dpStacks > 0 and tostring(dpStacks) or "")
+			slotFrame.Count:SetTextColor(0.2, 1.0, 0.2)
+		elseif hasEnemy then
+			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+			slotFrame.Time:SetText("")
+			slotFrame.Count:SetText("")
+		else
+			slotFrame:SetAlpha(0.40)
+			slotFrame.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
+			slotFrame.Time:SetText("")
+			slotFrame.Count:SetText("")
+		end
+		return
+	end
+
+	local data = SPELL_BY_NAME[abilityName]
+	local texture = GetSpellTexture(abilityName) or (data and data.icon)
+	if not texture then
+		slotFrame:SetAlpha(0)
+		return
+	end
+
+	slotFrame:SetAlpha(1)
+	slotFrame.Icon:SetTexture(texture)
+	slotFrame.Count:SetText("")
+
+	-- 1. Pure player maintenance buffs (Slice and Dice, Hunger for Blood)
+	if BUFF_MAINTENANCE[abilityName] then
+		ResetButtonBevel(slotFrame)
+		local rem = GetPlayerBuffRemaining(abilityName)
+		if rem > 0 then
+			slotFrame.Icon:SetVertexColor(0.42, 0.42, 0.42, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+			slotFrame.Time:SetText(string.format("%d", math.ceil(rem)))
+		else
+			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+			slotFrame.Time:SetText("")
+		end
+		return
+	end
+
+	-- 2. Envenom buff window (bright when active, dim when inactive)
+	if abilityName == S.Envenom.name then
+		local envRem = GetPlayerBuffRemaining(S.Envenom.name)
+		if envRem > 0 then
+			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+			slotFrame.Time:SetText(string.format("%d", math.ceil(envRem)))
+			slotFrame.BevelTop:SetTexture(0.25, 1.0, 0.35, 0.90)
+			slotFrame.BevelLeft:SetTexture(0.25, 1.0, 0.35, 0.75)
+		else
+			ResetButtonBevel(slotFrame)
+			slotFrame.Icon:SetVertexColor(0.40, 0.40, 0.40, 1)
+			slotFrame.Time:SetText("")
+		end
+		return
+	end
+
+	-- 3. Target maintenance debuffs (Expose Armor, Rupture, Garrote)
+	local debuffInfo = DEBUFF_MAINTENANCE[abilityName]
+	if debuffInfo then
+		ResetButtonBevel(slotFrame)
+		if hasEnemy then
+			local rem = GetTargetDebuffRemaining(abilityName, debuffInfo.playerOnly)
+			if rem > 0 then
+				slotFrame.Icon:SetVertexColor(0.42, 0.42, 0.42, 1)
+				slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+				slotFrame.Time:SetText(string.format("%d", math.ceil(rem)))
+			else
+				slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+				slotFrame.Time:SetText("")
+			end
+		else
+			slotFrame:SetAlpha(0.40)
+			slotFrame.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
+			slotFrame.Time:SetText("")
+		end
+		return
+	end
+
+	-- 4. Active buff duration for cooldown-bearing abilities (green bevel + yellow timer)
+	local buffName = ACTIVE_BUFF_MAP[abilityName]
+	if buffName then
+		local buffRem = GetPlayerBuffRemaining(buffName)
+		if buffRem > 0 then
+			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.92, 0.0)
+			slotFrame.Time:SetText(FormatTime(buffRem))
+			slotFrame.BevelTop:SetTexture(0.25, 1.0, 0.35, 0.90)
+			slotFrame.BevelLeft:SetTexture(0.25, 1.0, 0.35, 0.75)
+			return
+		end
+	end
+
+	local outOfRange = IsAbilityOutOfRange(abilityName)
+
+	-- 5. Spell cooldown remaining (ignore 1.0s GCD)
+	local start, duration, enabled = GetSpellCooldown(abilityName)
+	if start and start > 0 and duration and duration > 1.5 and enabled == 1 then
+		local rem = (start + duration) - GetTime()
+		if rem > 0 then
+			if outOfRange then
+				slotFrame.Icon:SetVertexColor(0.58, 0.12, 0.12, 1)
+				slotFrame.BevelTop:SetTexture(0.90, 0.18, 0.18, 0.85)
+				slotFrame.BevelLeft:SetTexture(0.90, 0.18, 0.18, 0.70)
+			else
+				ResetButtonBevel(slotFrame)
+				slotFrame.Icon:SetVertexColor(0.38, 0.38, 0.38, 1)
+			end
+			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+			slotFrame.Time:SetText(FormatTime(rem))
+			return
+		end
+	end
+
+	-- 6. Ready (red tint if Tricks of the Trade or Killing Spree is out of range)
+	if outOfRange then
+		slotFrame.Icon:SetVertexColor(0.95, 0.15, 0.15, 1)
+		slotFrame.BevelTop:SetTexture(1.0, 0.20, 0.20, 0.95)
+		slotFrame.BevelLeft:SetTexture(1.0, 0.20, 0.20, 0.80)
+	else
+		ResetButtonBevel(slotFrame)
+		slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+	end
+	slotFrame.Time:SetText("")
 end
 
 ----- Priority Engine (No big situational cooldowns) -----
@@ -1067,8 +1474,6 @@ local function GetFallbackMove(cp, sndRem, eaRem)
 end
 
 ----- Main UI Update -----
-local TIMER_SLOTS = { CLCROG.Timer1, CLCROG.Timer2, CLCROG.Timer3, CLCROG.Timer4 }
-
 function CLCROG:UpdateUI()
 	CLCROG:Show()
 	CLCROG:SetAlpha(1)
@@ -1079,37 +1484,37 @@ function CLCROG:UpdateUI()
 	local maxEnergy = UnitPowerMax("player", 3)
 	if not maxEnergy or maxEnergy <= 0 then maxEnergy = 100 end
 
-	-- Gather core rogue timers
+	-- Gather core rogue timers for priority & poison tracking
 	local sndRem = GetPlayerBuffRemaining(S.SliceAndDice.name)
 	local hfbRem = (currentSpec == "assassination") and GetPlayerBuffRemaining(S.HungerForBlood.name) or 0
 	local envRem = (currentSpec == "assassination") and GetPlayerBuffRemaining(S.Envenom.name) or 0
 	local rupRem = hasEnemy and GetTargetDebuffRemaining(S.Rupture.name, true) or 0
 	local eaRem  = (hasEnemy and CLCROG_Settings.ExposeDuty) and GetTargetDebuffRemaining(S.ExposeArmor.name, false) or 0
 	local dpStacks, dpRem = 0, 0
-	if hasEnemy and currentSpec == "assassination" then
+	if hasEnemy then
 		dpStacks, dpRem = GetTargetDeadlyPoison()
 	end
 
-	-- Combo Points Button (70x70, full-size scaled Skurri digit: 0 dim grey, 1-3 crisp grey, 4-5 bright yellow)
+	-- Combo Points Button (70x70, full-size scaled digit: 0 dim grey, 1-3 crisp grey, 4-5 bright yellow)
 	if CLCROG_Settings.CP then
 		CLCROG.CPBox:SetAlpha(1)
 		CLCROG.CPText:SetText(tostring(cp))
 		if cp >= 5 then
-			CLCROG.CPText:SetTextColor(1.0, 1.0, 0.0) -- Bright Yellow
+			CLCROG.CPText:SetTextColor(1.0, 1.0, 0.0)
 			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.96, 0.15, 0.95)
 			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.96, 0.15, 0.80)
 			CLCROG.CPBox.MaxGlow:Show()
 		elseif cp == 4 then
-			CLCROG.CPText:SetTextColor(1.0, 0.95, 0.0) -- Bright Yellow
+			CLCROG.CPText:SetTextColor(1.0, 0.95, 0.0)
 			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.92, 0.20, 0.85)
 			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.92, 0.20, 0.68)
 			CLCROG.CPBox.MaxGlow:Hide()
 		elseif cp >= 1 then
-			CLCROG.CPText:SetTextColor(0.82, 0.84, 0.88) -- Crisp Light Grey (1-3 CP)
+			CLCROG.CPText:SetTextColor(0.82, 0.84, 0.88)
 			ResetButtonBevel(CLCROG.CPBox)
 			CLCROG.CPBox.MaxGlow:Hide()
 		else
-			CLCROG.CPText:SetTextColor(0.38, 0.38, 0.42) -- Dim Dark Grey (0 CP)
+			CLCROG.CPText:SetTextColor(0.38, 0.38, 0.42)
 			ResetButtonBevel(CLCROG.CPBox)
 			CLCROG.CPBox.MaxGlow:Hide()
 		end
@@ -1238,113 +1643,26 @@ function CLCROG:UpdateUI()
 		CLCROG.TargetCast:SetAlpha(0)
 	end
 
-	-- Bottom-Right 2x2 Mini-Timer & Utility Buttons (18pt bold yellow timers)
-	if CLCROG_Settings.Timers then
-		if currentSpec == "assassination" then
-			-- Slot 1: Slice and Dice
-			SetMaintenanceTimer(CLCROG.Timer1, S.SliceAndDice, sndRem)
-
-			-- Slot 2: Hunger for Blood
-			SetMaintenanceTimer(CLCROG.Timer2, S.HungerForBlood, hfbRem)
-
-			-- Slot 3: Envenom Buff Window
-			CLCROG.Timer3:SetAlpha(1)
-			ResetButtonBevel(CLCROG.Timer3)
-			CLCROG.Timer3.Icon:SetTexture(S.Envenom.icon)
-			if envRem > 0 then
-				CLCROG.Timer3.Icon:SetVertexColor(1, 1, 1, 1)
-				CLCROG.Timer3.Time:SetTextColor(1.0, 0.90, 0.0)
-				CLCROG.Timer3.Time:SetText(string.format("%d", math.ceil(envRem)))
-			else
-				CLCROG.Timer3.Icon:SetVertexColor(0.35, 0.35, 0.35, 1)
-				CLCROG.Timer3.Time:SetText("")
-			end
-
-			-- Slot 4: Expose Armor (if Expose Duty ON) -> Engineering Gloves (if equipped) -> Deadly Poison
-			if CLCROG_Settings.ExposeDuty then
-				CLCROG.Timer3.Count:SetText(dpStacks > 0 and tostring(dpStacks) or "")
-				CLCROG.Timer3.Count:SetTextColor(0.2, 1.0, 0.2)
-				if hasEnemy then
-					SetMaintenanceTimer(CLCROG.Timer4, S.ExposeArmor, eaRem)
-				else
-					SetIdleTargetTimer(CLCROG.Timer4, S.ExposeArmor)
-				end
-			elseif hasEngiGloves then
-				CLCROG.Timer3.Count:SetText(dpStacks > 0 and tostring(dpStacks) or "")
-				CLCROG.Timer3.Count:SetTextColor(0.2, 1.0, 0.2)
-				UpdateEngineeringGlovesSlot(CLCROG.Timer4)
-			else
-				CLCROG.Timer3.Count:SetText("")
-				if hasEnemy then
-					SetMaintenanceTimer(CLCROG.Timer4, S.DeadlyPoison, dpRem, dpStacks > 0 and tostring(dpStacks) or "")
-				else
-					SetIdleTargetTimer(CLCROG.Timer4, S.DeadlyPoison)
-				end
-			end
-		else
-			-- Combat / Fallback: Slice and Dice + Kick + Dismantle + Engineering Gloves (if equipped)
-			-- (Automatically makes room for Expose Armor / Rupture when those toggles are enabled)
-			local slotIdx = 1
-
-			-- 1. Slice and Dice (always top-left)
-			SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.SliceAndDice, sndRem)
-			slotIdx = slotIdx + 1
-
-			-- Optional Expose Armor Duty
-			if CLCROG_Settings.ExposeDuty and slotIdx <= 4 then
-				if hasEnemy then
-					SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.ExposeArmor, eaRem)
-				else
-					SetIdleTargetTimer(TIMER_SLOTS[slotIdx], S.ExposeArmor)
-				end
-				slotIdx = slotIdx + 1
-			end
-
-			-- Optional Combat Rupture
-			if CLCROG_Settings.UseRupture and slotIdx <= 4 then
-				if hasEnemy then
-					SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.Rupture, rupRem)
-				else
-					SetIdleTargetTimer(TIMER_SLOTS[slotIdx], S.Rupture)
-				end
-				slotIdx = slotIdx + 1
-			end
-
-			-- Kick
-			if slotIdx <= 4 then
-				UpdateCooldownSlot(TIMER_SLOTS[slotIdx], S.Kick.name)
-				slotIdx = slotIdx + 1
-			end
-
-			-- Dismantle (keep slot 4 open for Engineering Gloves if equipped)
-			if slotIdx <= 4 and (not hasEngiGloves or slotIdx < 4) then
-				UpdateCooldownSlot(TIMER_SLOTS[slotIdx], S.Dismantle.name)
-				slotIdx = slotIdx + 1
-			end
-
-			-- Engineering Gloves (if equipped)
-			if hasEngiGloves and slotIdx <= 4 then
-				UpdateEngineeringGlovesSlot(TIMER_SLOTS[slotIdx])
-				slotIdx = slotIdx + 1
-			end
-
-			-- Hide any remaining unused slot
-			for i = slotIdx, 4 do
-				TIMER_SLOTS[i]:SetAlpha(0)
-			end
-		end
+	-- Inner 2x2 Tracking Buttons (User-Configurable Per Spec)
+	local specTimers = GetSpecTimersTable()
+	if CLCROG_Settings.Timers and specTimers then
+		UpdateTrackedSlot(CLCROG.Timer1, specTimers.T1, hasEnemy, dpStacks, dpRem)
+		UpdateTrackedSlot(CLCROG.Timer2, specTimers.T2, hasEnemy, dpStacks, dpRem)
+		UpdateTrackedSlot(CLCROG.Timer3, specTimers.T3, hasEnemy, dpStacks, dpRem)
+		UpdateTrackedSlot(CLCROG.Timer4, specTimers.T4, hasEnemy, dpStacks, dpRem)
 	else
-		for i = 1, 4 do
-			TIMER_SLOTS[i]:SetAlpha(0)
-		end
+		CLCROG.Timer1:SetAlpha(0)
+		CLCROG.Timer2:SetAlpha(0)
+		CLCROG.Timer3:SetAlpha(0)
+		CLCROG.Timer4:SetAlpha(0)
 	end
 
-	-- Flanking Cooldown Wings (Spec-Aware)
+	-- Outer Flanking Cooldown Wings (User-Configurable Per Spec)
 	local specCDs = GetSpecCDTable()
 	if CLCROG_Settings.CD.Left and specCDs then
 		CLCROG.CD1:SetAlpha(1)
-		UpdateCooldownSlot(CLCROG.CD1.One, specCDs.CD1_One)
-		UpdateCooldownSlot(CLCROG.CD1.Two, specCDs.CD1_Two)
+		UpdateTrackedSlot(CLCROG.CD1.One, specCDs.CD1_One, hasEnemy, dpStacks, dpRem)
+		UpdateTrackedSlot(CLCROG.CD1.Two, specCDs.CD1_Two, hasEnemy, dpStacks, dpRem)
 	else
 		CLCROG.CD1:SetAlpha(0)
 		CLCROG.CD1.One:SetAlpha(0)
@@ -1353,8 +1671,8 @@ function CLCROG:UpdateUI()
 
 	if CLCROG_Settings.CD.Right and specCDs then
 		CLCROG.CD2:SetAlpha(1)
-		UpdateCooldownSlot(CLCROG.CD2.One, specCDs.CD2_One)
-		UpdateCooldownSlot(CLCROG.CD2.Two, specCDs.CD2_Two)
+		UpdateTrackedSlot(CLCROG.CD2.One, specCDs.CD2_One, hasEnemy, dpStacks, dpRem)
+		UpdateTrackedSlot(CLCROG.CD2.Two, specCDs.CD2_Two, hasEnemy, dpStacks, dpRem)
 	else
 		CLCROG.CD2:SetAlpha(0)
 		CLCROG.CD2.One:SetAlpha(0)
@@ -1382,8 +1700,10 @@ function CLCROG:CheckSpec()
 		currentSpec = "combat"
 	end
 
+	ScanRogueSpellbook()
+
 	if CLCROG_Settings then
-		CLCROG_InitCDDropdowns()
+		CLCROG_InitAllDropdowns()
 		CLCROG_OptionsRefresh()
 	end
 end
@@ -1403,6 +1723,7 @@ local function EnsureSettingsDefaults()
 		Y            = -175,
 		Scale        = 1.0,
 		Trans        = 0.5,
+		Font         = "Skurri",
 		MinimapShow  = true,
 		MinimapAngle = 220,
 		CastBar      = true,
@@ -1421,34 +1742,28 @@ local function EnsureSettingsDefaults()
 		end
 	end
 
+	if not FONT_BY_KEY[CLCROG_Settings.Font] then
+		CLCROG_Settings.Font = "Skurri"
+	end
+
 	if type(CLCROG_Settings.CD) ~= "table" then
 		CLCROG_Settings.CD = {}
 	end
 	if CLCROG_Settings.CD.Left == nil then CLCROG_Settings.CD.Left = true end
 	if CLCROG_Settings.CD.Right == nil then CLCROG_Settings.CD.Right = true end
-	if type(CLCROG_Settings.CD.combat) ~= "table" then
-		CLCROG_Settings.CD.combat = {
-			CD1_One = S.KillingSpree.name,
-			CD1_Two = S.BladeFlurry.name,
-			CD2_One = S.AdrenalineRush.name,
-			CD2_Two = S.Tricks.name,
-		}
+	for _, specKey in ipairs({ "combat", "assassination", "subtlety" }) do
+		if type(CLCROG_Settings.CD[specKey]) ~= "table" then
+			CLCROG_Settings.CD[specKey] = GetDefaultOuterCDs(specKey)
+		end
 	end
-	if type(CLCROG_Settings.CD.assassination) ~= "table" then
-		CLCROG_Settings.CD.assassination = {
-			CD1_One = S.ColdBlood.name,
-			CD1_Two = S.Vanish.name,
-			CD2_One = S.Tricks.name,
-			CD2_Two = S.Feint.name,
-		}
+
+	if type(CLCROG_Settings.TimersCfg) ~= "table" then
+		CLCROG_Settings.TimersCfg = {}
 	end
-	if type(CLCROG_Settings.CD.subtlety) ~= "table" then
-		CLCROG_Settings.CD.subtlety = {
-			CD1_One = S.Preparation.name,
-			CD1_Two = S.Shadowstep.name,
-			CD2_One = S.Vanish.name,
-			CD2_Two = S.Tricks.name,
-		}
+	for _, specKey in ipairs({ "combat", "assassination", "subtlety" }) do
+		if type(CLCROG_Settings.TimersCfg[specKey]) ~= "table" then
+			CLCROG_Settings.TimersCfg[specKey] = GetDefaultInnerTimers()
+		end
 	end
 end
 
@@ -1457,6 +1772,7 @@ CLCROG:RegisterEvent("PLAYER_LOGIN")
 CLCROG:RegisterEvent("PLAYER_ENTERING_WORLD")
 CLCROG:RegisterEvent("PLAYER_TALENT_UPDATE")
 CLCROG:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+CLCROG:RegisterEvent("SPELLS_CHANGED")
 CLCROG:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 CLCROG:RegisterEvent("UNIT_INVENTORY_CHANGED")
 
@@ -1472,6 +1788,11 @@ CLCROG:SetScript("OnEvent", function(self, event, arg1)
 			if arg1 == "player" then
 				RefreshEngineeringGloves()
 			end
+		elseif event == "SPELLS_CHANGED" then
+			ScanRogueSpellbook()
+			if CLCROG_Settings then
+				CLCROG_InitAllDropdowns()
+			end
 		else
 			RefreshEngineeringGloves()
 			CLCROG:CheckSpec()
@@ -1485,10 +1806,11 @@ function CLCROG:Login()
 		isRogue = true
 
 		EnsureSettingsDefaults()
+		BuildTabbedOptionsUI()
 		ApplyOptionsPanelMetadata()
 		RefreshEngineeringGloves()
 		CLCROG:CheckSpec()
-		CLCROG_InitCDDropdowns()
+		ApplySelectedFont()
 
 		InterfaceOptions_AddCategory(CLCROG_OptionsPanel)
 		CLCROG_UpdatePosition()
@@ -1552,6 +1874,7 @@ function CLCROG_SetDefaults()
 		Y            = -175,
 		Scale        = 1.0,
 		Trans        = 0.5,
+		Font         = "Skurri",
 		MinimapShow  = true,
 		MinimapAngle = 220,
 
@@ -1565,30 +1888,22 @@ function CLCROG_SetDefaults()
 		ExposeDuty   = false,
 
 		CD = {
-			Left  = true,
-			Right = true,
-			combat = {
-				CD1_One = S.KillingSpree.name,
-				CD1_Two = S.BladeFlurry.name,
-				CD2_One = S.AdrenalineRush.name,
-				CD2_Two = S.Tricks.name,
-			},
-			assassination = {
-				CD1_One = S.ColdBlood.name,
-				CD1_Two = S.Vanish.name,
-				CD2_One = S.Tricks.name,
-				CD2_Two = S.Feint.name,
-			},
-			subtlety = {
-				CD1_One = S.Preparation.name,
-				CD1_Two = S.Shadowstep.name,
-				CD2_One = S.Vanish.name,
-				CD2_Two = S.Tricks.name,
-			},
+			Left          = true,
+			Right         = true,
+			combat        = GetDefaultOuterCDs("combat"),
+			assassination = GetDefaultOuterCDs("assassination"),
+			subtlety      = GetDefaultOuterCDs("subtlety"),
+		},
+
+		TimersCfg = {
+			combat        = GetDefaultInnerTimers(),
+			assassination = GetDefaultInnerTimers(),
+			subtlety      = GetDefaultInnerTimers(),
 		},
 	}
 
-	CLCROG_InitCDDropdowns()
+	ApplySelectedFont()
+	CLCROG_InitAllDropdowns()
 	CLCROG_OptionsRefresh()
 	CLCROG_UpdatePosition()
 end
@@ -1596,6 +1911,7 @@ end
 function CLCROG_OptionsRefresh()
 	if not CLCROG_Settings then return end
 
+	BuildTabbedOptionsUI()
 	ApplyOptionsPanelMetadata()
 
 	if currentSpec == "combat" then
@@ -1609,6 +1925,7 @@ function CLCROG_OptionsRefresh()
 	end
 
 	ApplyLockState()
+	ApplySelectedFont()
 
 	CLCROG_OptionsPanel_Castbar:SetChecked(CLCROG_Settings.CastBar)
 	CLCROG_OptionsPanel_Priority:SetChecked(CLCROG_Settings.Priority)
@@ -1632,6 +1949,24 @@ function CLCROG_OptionsRefresh()
 		UIDropDownMenu_SetText(CLCROG_OptionsPanel_CD2_One, specCDs.CD2_One)
 		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_CD2_Two, specCDs.CD2_Two)
 		UIDropDownMenu_SetText(CLCROG_OptionsPanel_CD2_Two, specCDs.CD2_Two)
+	end
+
+	local specTimers = GetSpecTimersTable()
+	if specTimers and CLCROG_OptionsPanel_T1 then
+		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_T1, specTimers.T1)
+		UIDropDownMenu_SetText(CLCROG_OptionsPanel_T1, specTimers.T1)
+		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_T2, specTimers.T2)
+		UIDropDownMenu_SetText(CLCROG_OptionsPanel_T2, specTimers.T2)
+		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_T3, specTimers.T3)
+		UIDropDownMenu_SetText(CLCROG_OptionsPanel_T3, specTimers.T3)
+		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_T4, specTimers.T4)
+		UIDropDownMenu_SetText(CLCROG_OptionsPanel_T4, specTimers.T4)
+	end
+
+	if CLCROG_OptionsPanel_FontDD then
+		local f = GetSelectedFontEntry()
+		UIDropDownMenu_SetSelectedValue(CLCROG_OptionsPanel_FontDD, f.key)
+		UIDropDownMenu_SetText(CLCROG_OptionsPanel_FontDD, f.name)
 	end
 
 	CLCROG_OptionsPanel_Locked:SetChecked(CLCROG_Settings.Locked)
@@ -1660,51 +1995,131 @@ function CLCROG_OptionsOkay()
 	CLCROG_UpdatePosition()
 end
 
-local function AddCDDropdownItem(spellName, dropdown, slotKey)
-	local info = UIDropDownMenu_CreateInfo()
-	info.text = spellName
-	info.value = spellName
-	info.func = function()
-		local specCDs = GetSpecCDTable()
-		if specCDs then
-			specCDs[slotKey] = spellName
+----- Font Dropdown Initializer (Shows Each Font in Its Own Typeface) -----
+local function InitFontDropdown(self, level)
+	if not level or level ~= 1 then return end
+	local currentKey = (CLCROG_Settings and CLCROG_Settings.Font) or "Skurri"
+
+	for i = 1, #BLIZZARD_FONTS do
+		local f = BLIZZARD_FONTS[i]
+		local info = UIDropDownMenu_CreateInfo()
+		info.text = f.name
+		info.value = f.key
+		info.fontObject = FONT_PREVIEW_OBJECTS[f.key]
+		info.checked = (currentKey == f.key)
+		info.func = function()
+			CLCROG_Settings.Font = f.key
+			UIDropDownMenu_SetSelectedValue(self, f.key)
+			UIDropDownMenu_SetText(self, f.name)
+			ApplySelectedFont()
 		end
-		UIDropDownMenu_SetSelectedValue(dropdown, spellName)
-		UIDropDownMenu_SetText(dropdown, spellName)
+		UIDropDownMenu_AddButton(info, level)
 	end
-	UIDropDownMenu_AddButton(info)
 end
 
-local function CreateCDDropdownInitializer(slotKey)
-	return function(self)
-		AddCDDropdownItem(ICON_NONE, self, slotKey)
+----- Ability Dropdown Initializer (None + Specials + All Usable Rogue Spellbook Abilities) -----
+local function CreateAbilityDropdownInitializer(getTableFunc, slotKey)
+	return function(self, level, menuList)
+		if not level then return end
+		local tbl = getTableFunc()
+		local currentVal = (tbl and tbl[slotKey]) or ICON_NONE
 
-		local specList = (currentSpec == "combat" and COMBAT_CDS)
-			or (currentSpec == "assassination" and ASSASSINATION_CDS)
-			or (currentSpec == "subtlety" and SUBTLETY_CDS)
-			or nil
+		local function SelectSpell(spellName)
+			local t = getTableFunc()
+			if t then
+				t[slotKey] = spellName
+			end
+			UIDropDownMenu_SetSelectedValue(self, spellName)
+			UIDropDownMenu_SetText(self, spellName)
+			CloseDropDownMenus()
+		end
 
-		if specList then
-			for i = 1, #specList do
-				AddCDDropdownItem(specList[i], self, slotKey)
+		if level == 1 then
+			-- None option
+			local info = UIDropDownMenu_CreateInfo()
+			info.text = ICON_NONE
+			info.value = ICON_NONE
+			info.checked = (currentVal == ICON_NONE)
+			info.func = function() SelectSpell(ICON_NONE) end
+			UIDropDownMenu_AddButton(info, level)
+
+			-- Special trackers
+			info = UIDropDownMenu_CreateInfo()
+			info.text = S.DeadlyPoison.name
+			info.value = S.DeadlyPoison.name
+			info.checked = (currentVal == S.DeadlyPoison.name)
+			info.func = function() SelectSpell(S.DeadlyPoison.name) end
+			UIDropDownMenu_AddButton(info, level)
+
+			info = UIDropDownMenu_CreateInfo()
+			info.text = TRACK_ENGI
+			info.value = TRACK_ENGI
+			info.checked = (currentVal == TRACK_ENGI)
+			info.func = function() SelectSpell(TRACK_ENGI) end
+			UIDropDownMenu_AddButton(info, level)
+
+			-- Separator
+			local sep = UIDropDownMenu_CreateInfo()
+			sep.text = "-------------------------"
+			sep.notCheckable = 1
+			sep.disabled = 1
+			UIDropDownMenu_AddButton(sep, level)
+
+			-- Submenus for every Rogue spellbook tab (prevents 3.3.5a's 32-item dropdown cap)
+			for i = 1, #spellbookTabs do
+				local tab = spellbookTabs[i]
+				info = UIDropDownMenu_CreateInfo()
+				info.text = tab.name
+				info.value = tab.name
+				info.hasArrow = 1
+				info.notCheckable = 1
+				info.menuList = tab.spells
+				UIDropDownMenu_AddButton(info, level)
+			end
+		elseif level == 2 and menuList then
+			for i = 1, #menuList do
+				local spellName = menuList[i]
+				local info = UIDropDownMenu_CreateInfo()
+				info.text = spellName
+				info.value = spellName
+				info.checked = (currentVal == spellName)
+				info.func = function() SelectSpell(spellName) end
+				UIDropDownMenu_AddButton(info, level)
 			end
 		end
-
-		local sep = UIDropDownMenu_CreateInfo()
-		sep.text = "-------------------------"
-		sep.notCheckable = 1
-		sep.disabled = 1
-		UIDropDownMenu_AddButton(sep)
-
-		for i = 1, #SHARED_CDS do
-			AddCDDropdownItem(SHARED_CDS[i], self, slotKey)
-		end
 	end
 end
 
-function CLCROG_InitCDDropdowns()
-	UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD1_One, CreateCDDropdownInitializer("CD1_One"))
-	UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD1_Two, CreateCDDropdownInitializer("CD1_Two"))
-	UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD2_One, CreateCDDropdownInitializer("CD2_One"))
-	UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD2_Two, CreateCDDropdownInitializer("CD2_Two"))
+function CLCROG_InitAllDropdowns()
+	if CLCROG_OptionsPanel_FontDD then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_FontDD, InitFontDropdown)
+	end
+
+	-- Outer 4 cooldown wing dropdowns
+	if CLCROG_OptionsPanel_CD1_One then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD1_One, CreateAbilityDropdownInitializer(GetSpecCDTable, "CD1_One"))
+	end
+	if CLCROG_OptionsPanel_CD1_Two then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD1_Two, CreateAbilityDropdownInitializer(GetSpecCDTable, "CD1_Two"))
+	end
+	if CLCROG_OptionsPanel_CD2_One then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD2_One, CreateAbilityDropdownInitializer(GetSpecCDTable, "CD2_One"))
+	end
+	if CLCROG_OptionsPanel_CD2_Two then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_CD2_Two, CreateAbilityDropdownInitializer(GetSpecCDTable, "CD2_Two"))
+	end
+
+	-- Inner 4 tracking button dropdowns
+	if CLCROG_OptionsPanel_T1 then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_T1, CreateAbilityDropdownInitializer(GetSpecTimersTable, "T1"))
+	end
+	if CLCROG_OptionsPanel_T2 then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_T2, CreateAbilityDropdownInitializer(GetSpecTimersTable, "T2"))
+	end
+	if CLCROG_OptionsPanel_T3 then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_T3, CreateAbilityDropdownInitializer(GetSpecTimersTable, "T3"))
+	end
+	if CLCROG_OptionsPanel_T4 then
+		UIDropDownMenu_Initialize(CLCROG_OptionsPanel_T4, CreateAbilityDropdownInitializer(GetSpecTimersTable, "T4"))
+	end
 end
