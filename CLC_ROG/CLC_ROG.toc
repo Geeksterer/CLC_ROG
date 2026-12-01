@@ -1,6 +1,6 @@
 ## Interface: 30300
 ## Author: Copper
-## Version: 1.0.2
+## Version: 1.0.3
 ## Title: CLC Rogue
 ## Notes: PvE Rogue combo point, energy, priority, and cooldown helper for Combat and Assassination rogues.
 ## SavedVariablesPerCharacter: CLCROG_Settings
