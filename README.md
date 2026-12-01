@@ -6,7 +6,7 @@ Inspired by `CLC_DK`, **CLC Rogue** packs your Energy, Combo Points, spec-aware 
 
 ---
 
-![CLC_ROG Panel](https://i.imgur.com/HwsE1Bw.png)
+![CLC_ROG Panel](https://i.imgur.com/JkAMV5g.png)
 
 ## Features
 
