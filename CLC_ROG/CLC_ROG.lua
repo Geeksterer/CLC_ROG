@@ -7,6 +7,8 @@ local FONT_TIMER = "Fonts\\SKURRI.TTF"
 local FONT_CP    = "Fonts\\SKURRI.TTF"
 local ICON_NONE  = "None"
 
+local HANDS_SLOT = 10
+
 ----- Spell Database (ID-backed so icons & names work across all specs) -----
 local function BuildSpell(id)
 	local name, _, icon = GetSpellInfo(id)
@@ -56,6 +58,15 @@ local S = {
 	Dismantle      = BuildSpell(51722),
 	Blind          = BuildSpell(2094),
 	KidneyShot     = BuildSpell(8643),
+
+	-- Engineering Gloves Buffs
+	HyperspeedAccel = BuildSpell(54758),
+}
+
+-- Engineering Glove Tinker Enchant IDs (WotLK 3.3.5)
+local ENGI_GLOVE_ENCHANTS = {
+	[3604] = S.HyperspeedAccel.name, -- Hyperspeed Accelerators (12s haste buff, 60s CD)
+	[3603] = false,                  -- Hand-Mounted Pyro Rocket (45s CD, no player buff)
 }
 
 -- Map spell name -> metadata for dropdown lookups
@@ -139,6 +150,9 @@ local SHARED_CDS = {
 local currentSpec = "combat"
 local updateTimer = 0
 local isRogue = false
+local hasEngiGloves = false
+local engiGloveBuffName = nil
+local engiGloveTexture = nil
 
 ----- Main Frame (222 x 96: Energy top bar + 70x70 Priority + 70x70 Combo Points + 2x2 34x34 Timers) -----
 local CLCROG = CreateFrame("Button", "CLCROG_MainFrame", UIParent)
@@ -199,6 +213,7 @@ local function GetSpecCDTable()
 end
 
 local function GetPlayerBuffRemaining(spellName)
+	if not spellName or spellName == "" then return 0 end
 	local name, _, _, _, _, _, expires = UnitBuff("player", spellName)
 	if name and expires and expires > 0 then
 		local rem = expires - GetTime()
@@ -263,6 +278,29 @@ local function GetSpecIdleIcon()
 		return S.Hemorrhage.icon
 	end
 	return S.SinisterStrike.icon
+end
+
+local function RefreshEngineeringGloves()
+	hasEngiGloves = false
+	engiGloveBuffName = nil
+	engiGloveTexture = nil
+
+	local link = GetInventoryItemLink("player", HANDS_SLOT)
+	if not link then return end
+
+	local enchantID = tonumber(string.match(link, "item:%d+:(%d+)"))
+	local _, _, enable = GetInventoryItemCooldown("player", HANDS_SLOT)
+
+	if enchantID and ENGI_GLOVE_ENCHANTS[enchantID] ~= nil then
+		hasEngiGloves = true
+		engiGloveBuffName = ENGI_GLOVE_ENCHANTS[enchantID] or nil
+		engiGloveTexture = GetInventoryItemTexture("player", HANDS_SLOT) or S.HyperspeedAccel.icon
+	elseif enable == 1 then
+		-- Fallback for any other on-use glove tinker/enchant
+		hasEngiGloves = true
+		engiGloveBuffName = S.HyperspeedAccel.name
+		engiGloveTexture = GetInventoryItemTexture("player", HANDS_SLOT) or S.HyperspeedAccel.icon
+	end
 end
 
 ----- Right-Click Quick Menu -----
@@ -372,11 +410,12 @@ local function CreateGlassButton(parent, size, isIconButton, timerFontSize, coun
 		frame.Icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
 		frame.Icon:SetTexCoord(0.04, 0.96, 0.04, 0.96)
 	else
+		-- Deep obsidian gradient so grey and bright yellow Combo Point digits pop sharply
 		frame.BaseGrad = frame:CreateTexture(nil, "ARTWORK")
 		frame.BaseGrad:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
 		frame.BaseGrad:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
 		frame.BaseGrad:SetTexture(1, 1, 1, 1)
-		frame.BaseGrad:SetGradientAlpha("VERTICAL", 0.05, 0.05, 0.07, 0.95, 0.22, 0.23, 0.27, 0.95)
+		frame.BaseGrad:SetGradientAlpha("VERTICAL", 0.02, 0.02, 0.03, 0.97, 0.11, 0.12, 0.15, 0.97)
 	end
 
 	-- Raised glass sheen across top half
@@ -438,6 +477,11 @@ local function CreateGlassButton(parent, size, isIconButton, timerFontSize, coun
 	end
 
 	return frame
+end
+
+local function ResetButtonBevel(frame)
+	frame.BevelTop:SetTexture(0.86, 0.89, 0.94, 0.72)
+	frame.BevelLeft:SetTexture(0.76, 0.79, 0.84, 0.56)
 end
 
 ----- UI Frame Construction -----
@@ -512,23 +556,37 @@ CLCROG.PoolText:SetText("")
 CLCROG.CPBox = CreateGlassButton(CLCROG, 70, false)
 CLCROG.CPBox:SetPoint("LEFT", CLCROG.PriorityFrame, "RIGHT", 3, 0)
 
-CLCROG.CPText = CLCROG.CPBox.Overlay:CreateFontString(nil, "OVERLAY")
-CLCROG.CPText:SetPoint("CENTER", CLCROG.CPBox.Overlay, "CENTER", 0, -1)
+-- Subtle warm inner highlight used at 5 CP
+CLCROG.CPBox.MaxGlow = CLCROG.CPBox:CreateTexture(nil, "ARTWORK")
+CLCROG.CPBox.MaxGlow:SetPoint("TOPLEFT", CLCROG.CPBox, "TOPLEFT", 2, -2)
+CLCROG.CPBox.MaxGlow:SetPoint("BOTTOMRIGHT", CLCROG.CPBox, "BOTTOMRIGHT", -2, 2)
+CLCROG.CPBox.MaxGlow:SetTexture(1.0, 0.85, 0.10, 0.14)
+CLCROG.CPBox.MaxGlow:Hide()
+
+-- Scaled text frame breaks WoW 3.3.5's 32pt font size cap so the digit fills the 70x70 box cleanly
+CLCROG.CPTextFrame = CreateFrame("Frame", nil, CLCROG.CPBox.Overlay)
+CLCROG.CPTextFrame:SetWidth(36)
+CLCROG.CPTextFrame:SetHeight(36)
+CLCROG.CPTextFrame:SetPoint("CENTER", CLCROG.CPBox.Overlay, "CENTER", 0, 0)
+CLCROG.CPTextFrame:SetScale(1.85)
+
+CLCROG.CPText = CLCROG.CPTextFrame:CreateFontString(nil, "OVERLAY")
+CLCROG.CPText:SetPoint("CENTER", CLCROG.CPTextFrame, "CENTER", 0, -1)
 CLCROG.CPText:SetJustifyH("CENTER")
-CLCROG.CPText:SetFont(FONT_CP, 56, "THICKOUTLINE")
+CLCROG.CPText:SetFont(FONT_CP, 32, "THICKOUTLINE")
 CLCROG.CPText:SetText("0")
 
--- Bottom-Right 2x2 Mini-Timer Buttons (each 34 x 34 square, 18pt bold yellow timers)
-CLCROG.Timer1 = CreateGlassButton(CLCROG, 34, true, 18, 10) -- Top-Left: Slice and Dice
+-- Bottom-Right 2x2 Mini-Timer & Utility Buttons (each 34 x 34 square, 18pt bold yellow timers)
+CLCROG.Timer1 = CreateGlassButton(CLCROG, 34, true, 18, 10)
 CLCROG.Timer1:SetPoint("TOPLEFT", CLCROG.CPBox, "TOPRIGHT", 3, 0)
 
-CLCROG.Timer2 = CreateGlassButton(CLCROG, 34, true, 18, 10) -- Top-Right: Rupture (Combat) / Hunger for Blood (Assassination)
+CLCROG.Timer2 = CreateGlassButton(CLCROG, 34, true, 18, 10)
 CLCROG.Timer2:SetPoint("LEFT", CLCROG.Timer1, "RIGHT", 2, 0)
 
-CLCROG.Timer3 = CreateGlassButton(CLCROG, 34, true, 18, 10) -- Bottom-Left: Expose Armor (Combat) / Envenom Buff (Assassination)
+CLCROG.Timer3 = CreateGlassButton(CLCROG, 34, true, 18, 10)
 CLCROG.Timer3:SetPoint("TOP", CLCROG.Timer1, "BOTTOM", 0, -2)
 
-CLCROG.Timer4 = CreateGlassButton(CLCROG, 34, true, 18, 10) -- Bottom-Right: Deadly Poison / Expose Armor (Assassination)
+CLCROG.Timer4 = CreateGlassButton(CLCROG, 34, true, 18, 10)
 CLCROG.Timer4:SetPoint("LEFT", CLCROG.Timer3, "RIGHT", 2, 0)
 
 -- Left Cooldown Wing (48 x 96 holding two 44 x 44 raised glass buttons, 18pt bold yellow timers)
@@ -786,7 +844,7 @@ function CLCROG_UpdatePosition()
 	UpdateMinimapPosition()
 end
 
------ Cooldown Wing Updater (Active Buff Duration -> Cooldown Remaining -> Ready) -----
+----- Cooldown & Mini-Timer Slot Updaters (18pt bold yellow timers) -----
 local function UpdateCooldownSlot(slotFrame, spellName)
 	if not spellName or spellName == ICON_NONE then
 		slotFrame:SetAlpha(0)
@@ -804,7 +862,7 @@ local function UpdateCooldownSlot(slotFrame, spellName)
 	slotFrame.Icon:SetTexture(texture)
 	slotFrame.Count:SetText("")
 
-	-- 1. Check active player buff first (bright icon + 18pt bold yellow timer)
+	-- 1. Check active player buff first (bright icon + green bevel + 18pt bold yellow timer)
 	local buffName = ACTIVE_BUFF_MAP[spellName]
 	if buffName then
 		local buffRem = GetPlayerBuffRemaining(buffName)
@@ -818,9 +876,7 @@ local function UpdateCooldownSlot(slotFrame, spellName)
 		end
 	end
 
-	-- Restore standard metallic button bevel
-	slotFrame.BevelTop:SetTexture(0.86, 0.89, 0.94, 0.72)
-	slotFrame.BevelLeft:SetTexture(0.76, 0.79, 0.84, 0.56)
+	ResetButtonBevel(slotFrame)
 
 	-- 2. Check spell cooldown (ignore 1.0s GCD)
 	local start, duration, enabled = GetSpellCooldown(spellName)
@@ -839,9 +895,51 @@ local function UpdateCooldownSlot(slotFrame, spellName)
 	slotFrame.Time:SetText("")
 end
 
------ Mini-Timer Helper (18pt bold yellow timers) -----
+local function UpdateEngineeringGlovesSlot(slotFrame)
+	if not hasEngiGloves then
+		slotFrame:SetAlpha(0)
+		return
+	end
+
+	slotFrame:SetAlpha(1)
+	slotFrame.Icon:SetTexture(engiGloveTexture or S.HyperspeedAccel.icon)
+	slotFrame.Count:SetText("")
+
+	-- 1. Active Hyperspeed Acceleration buff (12s haste)
+	if engiGloveBuffName then
+		local buffRem = GetPlayerBuffRemaining(engiGloveBuffName)
+		if buffRem > 0 then
+			slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.92, 0.0)
+			slotFrame.Time:SetText(FormatTime(buffRem))
+			slotFrame.BevelTop:SetTexture(0.25, 1.0, 0.35, 0.90)
+			slotFrame.BevelLeft:SetTexture(0.25, 1.0, 0.35, 0.75)
+			return
+		end
+	end
+
+	ResetButtonBevel(slotFrame)
+
+	-- 2. Glove cooldown remaining
+	local start, duration, enable = GetInventoryItemCooldown("player", HANDS_SLOT)
+	if start and start > 0 and duration and duration > 1.5 and enable == 1 then
+		local rem = (start + duration) - GetTime()
+		if rem > 0 then
+			slotFrame.Icon:SetVertexColor(0.38, 0.38, 0.38, 1)
+			slotFrame.Time:SetTextColor(1.0, 0.90, 0.0)
+			slotFrame.Time:SetText(FormatTime(rem))
+			return
+		end
+	end
+
+	-- 3. Ready
+	slotFrame.Icon:SetVertexColor(1, 1, 1, 1)
+	slotFrame.Time:SetText("")
+end
+
 local function SetMaintenanceTimer(frame, spellData, rem, countText)
 	frame:SetAlpha(1)
+	ResetButtonBevel(frame)
 	frame.Icon:SetTexture(spellData.icon)
 	frame.Count:SetText(countText or "")
 	frame.Count:SetTextColor(0.2, 1.0, 0.2)
@@ -854,6 +952,15 @@ local function SetMaintenanceTimer(frame, spellData, rem, countText)
 		frame.Icon:SetVertexColor(1, 1, 1, 1)
 		frame.Time:SetText("")
 	end
+end
+
+local function SetIdleTargetTimer(frame, spellData)
+	frame:SetAlpha(0.35)
+	ResetButtonBevel(frame)
+	frame.Icon:SetTexture(spellData.icon)
+	frame.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
+	frame.Time:SetText("")
+	frame.Count:SetText("")
 end
 
 ----- Priority Engine (No big situational cooldowns) -----
@@ -960,6 +1067,8 @@ local function GetFallbackMove(cp, sndRem, eaRem)
 end
 
 ----- Main UI Update -----
+local TIMER_SLOTS = { CLCROG.Timer1, CLCROG.Timer2, CLCROG.Timer3, CLCROG.Timer4 }
+
 function CLCROG:UpdateUI()
 	CLCROG:Show()
 	CLCROG:SetAlpha(1)
@@ -981,35 +1090,41 @@ function CLCROG:UpdateUI()
 		dpStacks, dpRem = GetTargetDeadlyPoison()
 	end
 
-	-- Combo Points Button (70x70 next to Priority Queue, Skurri 56pt: <4 orange, 4-5 bright yellow)
+	-- Combo Points Button (70x70, full-size scaled Skurri digit: 0 dim grey, 1-3 crisp grey, 4-5 bright yellow)
 	if CLCROG_Settings.CP then
 		CLCROG.CPBox:SetAlpha(1)
 		CLCROG.CPText:SetText(tostring(cp))
-		if cp >= 4 then
+		if cp >= 5 then
 			CLCROG.CPText:SetTextColor(1.0, 1.0, 0.0) -- Bright Yellow
-			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.94, 0.20, 0.90)
-			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.94, 0.20, 0.72)
-		elseif cp > 0 then
-			CLCROG.CPText:SetTextColor(1.0, 0.50, 0.0) -- Orange
-			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.58, 0.12, 0.80)
-			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.58, 0.12, 0.64)
+			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.96, 0.15, 0.95)
+			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.96, 0.15, 0.80)
+			CLCROG.CPBox.MaxGlow:Show()
+		elseif cp == 4 then
+			CLCROG.CPText:SetTextColor(1.0, 0.95, 0.0) -- Bright Yellow
+			CLCROG.CPBox.BevelTop:SetTexture(1.0, 0.92, 0.20, 0.85)
+			CLCROG.CPBox.BevelLeft:SetTexture(1.0, 0.92, 0.20, 0.68)
+			CLCROG.CPBox.MaxGlow:Hide()
+		elseif cp >= 1 then
+			CLCROG.CPText:SetTextColor(0.82, 0.84, 0.88) -- Crisp Light Grey (1-3 CP)
+			ResetButtonBevel(CLCROG.CPBox)
+			CLCROG.CPBox.MaxGlow:Hide()
 		else
-			CLCROG.CPText:SetTextColor(0.75, 0.38, 0.0) -- Muted Orange at 0
-			CLCROG.CPBox.BevelTop:SetTexture(0.86, 0.89, 0.94, 0.72)
-			CLCROG.CPBox.BevelLeft:SetTexture(0.76, 0.79, 0.84, 0.56)
+			CLCROG.CPText:SetTextColor(0.38, 0.38, 0.42) -- Dim Dark Grey (0 CP)
+			ResetButtonBevel(CLCROG.CPBox)
+			CLCROG.CPBox.MaxGlow:Hide()
 		end
 	else
 		CLCROG.CPBox:SetAlpha(0)
 	end
 
-	-- Full-Width Top Energy Bar
+	-- Full-Width Top Energy Bar (only shifts to near-cap orange while in combat)
 	if CLCROG_Settings.Energy then
 		CLCROG.Energy:SetAlpha(1)
 		CLCROG.Energy:SetMinMaxValues(0, maxEnergy)
 		CLCROG.Energy:SetValue(energy)
 		CLCROG.Energy.Text:SetText(tostring(energy))
-		if energy >= (maxEnergy - 15) then
-			CLCROG.Energy:SetStatusBarColor(1.0, 0.55, 0.05) -- Near-cap warning tint
+		if InCombatLockdown() and energy >= (maxEnergy - 15) then
+			CLCROG.Energy:SetStatusBarColor(1.0, 0.55, 0.05)
 		else
 			CLCROG.Energy:SetStatusBarColor(0.95, 0.80, 0.10)
 		end
@@ -1123,17 +1238,18 @@ function CLCROG:UpdateUI()
 		CLCROG.TargetCast:SetAlpha(0)
 	end
 
-	-- Bottom-Right 2x2 Mini-Timer Buttons (18pt bold yellow timers)
+	-- Bottom-Right 2x2 Mini-Timer & Utility Buttons (18pt bold yellow timers)
 	if CLCROG_Settings.Timers then
-		-- Slot 1: Slice and Dice (always)
-		SetMaintenanceTimer(CLCROG.Timer1, S.SliceAndDice, sndRem)
-
 		if currentSpec == "assassination" then
+			-- Slot 1: Slice and Dice
+			SetMaintenanceTimer(CLCROG.Timer1, S.SliceAndDice, sndRem)
+
 			-- Slot 2: Hunger for Blood
 			SetMaintenanceTimer(CLCROG.Timer2, S.HungerForBlood, hfbRem)
 
 			-- Slot 3: Envenom Buff Window
 			CLCROG.Timer3:SetAlpha(1)
+			ResetButtonBevel(CLCROG.Timer3)
 			CLCROG.Timer3.Icon:SetTexture(S.Envenom.icon)
 			if envRem > 0 then
 				CLCROG.Timer3.Icon:SetVertexColor(1, 1, 1, 1)
@@ -1144,71 +1260,83 @@ function CLCROG:UpdateUI()
 				CLCROG.Timer3.Time:SetText("")
 			end
 
-			-- Slot 4: Expose Armor (if Expose Duty ON) else Deadly Poison stacks/timer
+			-- Slot 4: Expose Armor (if Expose Duty ON) -> Engineering Gloves (if equipped) -> Deadly Poison
 			if CLCROG_Settings.ExposeDuty then
 				CLCROG.Timer3.Count:SetText(dpStacks > 0 and tostring(dpStacks) or "")
 				CLCROG.Timer3.Count:SetTextColor(0.2, 1.0, 0.2)
 				if hasEnemy then
 					SetMaintenanceTimer(CLCROG.Timer4, S.ExposeArmor, eaRem)
 				else
-					CLCROG.Timer4:SetAlpha(0.35)
-					CLCROG.Timer4.Icon:SetTexture(S.ExposeArmor.icon)
-					CLCROG.Timer4.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
-					CLCROG.Timer4.Time:SetText("")
-					CLCROG.Timer4.Count:SetText("")
+					SetIdleTargetTimer(CLCROG.Timer4, S.ExposeArmor)
 				end
+			elseif hasEngiGloves then
+				CLCROG.Timer3.Count:SetText(dpStacks > 0 and tostring(dpStacks) or "")
+				CLCROG.Timer3.Count:SetTextColor(0.2, 1.0, 0.2)
+				UpdateEngineeringGlovesSlot(CLCROG.Timer4)
 			else
 				CLCROG.Timer3.Count:SetText("")
 				if hasEnemy then
 					SetMaintenanceTimer(CLCROG.Timer4, S.DeadlyPoison, dpRem, dpStacks > 0 and tostring(dpStacks) or "")
 				else
-					CLCROG.Timer4:SetAlpha(0.35)
-					CLCROG.Timer4.Icon:SetTexture(S.DeadlyPoison.icon)
-					CLCROG.Timer4.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
-					CLCROG.Timer4.Time:SetText("")
-					CLCROG.Timer4.Count:SetText("")
+					SetIdleTargetTimer(CLCROG.Timer4, S.DeadlyPoison)
 				end
 			end
 		else
-			-- Combat / Fallback
-			-- Slot 2: Rupture (if enabled)
-			if CLCROG_Settings.UseRupture then
+			-- Combat / Fallback: Slice and Dice + Kick + Dismantle + Engineering Gloves (if equipped)
+			-- (Automatically makes room for Expose Armor / Rupture when those toggles are enabled)
+			local slotIdx = 1
+
+			-- 1. Slice and Dice (always top-left)
+			SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.SliceAndDice, sndRem)
+			slotIdx = slotIdx + 1
+
+			-- Optional Expose Armor Duty
+			if CLCROG_Settings.ExposeDuty and slotIdx <= 4 then
 				if hasEnemy then
-					SetMaintenanceTimer(CLCROG.Timer2, S.Rupture, rupRem)
+					SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.ExposeArmor, eaRem)
 				else
-					CLCROG.Timer2:SetAlpha(0.35)
-					CLCROG.Timer2.Icon:SetTexture(S.Rupture.icon)
-					CLCROG.Timer2.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
-					CLCROG.Timer2.Time:SetText("")
-					CLCROG.Timer2.Count:SetText("")
+					SetIdleTargetTimer(TIMER_SLOTS[slotIdx], S.ExposeArmor)
 				end
-			else
-				CLCROG.Timer2:SetAlpha(0)
+				slotIdx = slotIdx + 1
 			end
 
-			-- Slot 3: Expose Armor (if Expose Duty ON)
-			if CLCROG_Settings.ExposeDuty then
+			-- Optional Combat Rupture
+			if CLCROG_Settings.UseRupture and slotIdx <= 4 then
 				if hasEnemy then
-					SetMaintenanceTimer(CLCROG.Timer3, S.ExposeArmor, eaRem)
+					SetMaintenanceTimer(TIMER_SLOTS[slotIdx], S.Rupture, rupRem)
 				else
-					CLCROG.Timer3:SetAlpha(0.35)
-					CLCROG.Timer3.Icon:SetTexture(S.ExposeArmor.icon)
-					CLCROG.Timer3.Icon:SetVertexColor(0.45, 0.45, 0.45, 1)
-					CLCROG.Timer3.Time:SetText("")
-					CLCROG.Timer3.Count:SetText("")
+					SetIdleTargetTimer(TIMER_SLOTS[slotIdx], S.Rupture)
 				end
-			else
-				CLCROG.Timer3:SetAlpha(0)
+				slotIdx = slotIdx + 1
 			end
 
-			-- Slot 4: Unused in Combat
-			CLCROG.Timer4:SetAlpha(0)
+			-- Kick
+			if slotIdx <= 4 then
+				UpdateCooldownSlot(TIMER_SLOTS[slotIdx], S.Kick.name)
+				slotIdx = slotIdx + 1
+			end
+
+			-- Dismantle (keep slot 4 open for Engineering Gloves if equipped)
+			if slotIdx <= 4 and (not hasEngiGloves or slotIdx < 4) then
+				UpdateCooldownSlot(TIMER_SLOTS[slotIdx], S.Dismantle.name)
+				slotIdx = slotIdx + 1
+			end
+
+			-- Engineering Gloves (if equipped)
+			if hasEngiGloves and slotIdx <= 4 then
+				UpdateEngineeringGlovesSlot(TIMER_SLOTS[slotIdx])
+				slotIdx = slotIdx + 1
+			end
+
+			-- Hide any remaining unused slot
+			for i = slotIdx, 4 do
+				TIMER_SLOTS[i]:SetAlpha(0)
+			end
 		end
 	else
-		CLCROG.Timer1:SetAlpha(0)
-		CLCROG.Timer2:SetAlpha(0)
-		CLCROG.Timer3:SetAlpha(0)
-		CLCROG.Timer4:SetAlpha(0)
+		for i = 1, 4 do
+			TIMER_SLOTS[i]:SetAlpha(0)
+		end
 	end
 
 	-- Flanking Cooldown Wings (Spec-Aware)
@@ -1283,7 +1411,7 @@ local function EnsureSettingsDefaults()
 		CP           = true,
 		Energy       = true,
 		Timers       = true,
-		UseRupture   = true,
+		UseRupture   = false,
 		ExposeDuty   = false,
 	}
 
@@ -1329,12 +1457,25 @@ CLCROG:RegisterEvent("PLAYER_LOGIN")
 CLCROG:RegisterEvent("PLAYER_ENTERING_WORLD")
 CLCROG:RegisterEvent("PLAYER_TALENT_UPDATE")
 CLCROG:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+CLCROG:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+CLCROG:RegisterEvent("UNIT_INVENTORY_CHANGED")
 
-CLCROG:SetScript("OnEvent", function(self, event)
+CLCROG:SetScript("OnEvent", function(self, event, arg1)
 	if event == "PLAYER_LOGIN" then
 		CLCROG:Login()
 	elseif isRogue then
-		CLCROG:CheckSpec()
+		if event == "PLAYER_EQUIPMENT_CHANGED" then
+			if arg1 == HANDS_SLOT then
+				RefreshEngineeringGloves()
+			end
+		elseif event == "UNIT_INVENTORY_CHANGED" then
+			if arg1 == "player" then
+				RefreshEngineeringGloves()
+			end
+		else
+			RefreshEngineeringGloves()
+			CLCROG:CheckSpec()
+		end
 	end
 end)
 
@@ -1345,6 +1486,7 @@ function CLCROG:Login()
 
 		EnsureSettingsDefaults()
 		ApplyOptionsPanelMetadata()
+		RefreshEngineeringGloves()
 		CLCROG:CheckSpec()
 		CLCROG_InitCDDropdowns()
 
@@ -1419,7 +1561,7 @@ function CLCROG_SetDefaults()
 		CP           = true,
 		Energy       = true,
 		Timers       = true,
-		UseRupture   = true,
+		UseRupture   = false,
 		ExposeDuty   = false,
 
 		CD = {
