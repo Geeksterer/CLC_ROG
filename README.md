@@ -6,6 +6,8 @@ Inspired by `CLC_DK`, **CLC Rogue** packs your Energy, Combo Points, spec-aware 
 
 ---
 
+![CLC_ROG Panel](https://i.imgur.com/HwsE1Bw.png)
+
 ## Features
 
 * **Automatic Spec Detection:** Automatically detects **Combat**, **Assassination**, or **Subtlety** from your talent trees and adapts the priority queue, maintenance timers, and flanking cooldown loadouts when you swap specs.
