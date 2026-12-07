@@ -1,0 +1,16 @@
+## Interface: 30300
+## Title: CLC Rogue
+## Notes: Predictive priority queue, prominent combo points, and 12-slot tracker for Rogues (3.3.5a)
+## Author: Copper
+## Version: 1.1.0
+## SavedVariables: CLCROGDB
+
+Core.lua
+UI.lua
+BossDetect.lua
+Trackers.lua
+Rotation.lua
+Rot_Combat.lua
+Rot_Assa.lua
+Rot_Sub.lua
+Options.lua
