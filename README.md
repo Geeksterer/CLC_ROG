@@ -63,8 +63,8 @@ Rebuilt in **v1.1.0** on the modular `CLC_LOCK` architecture with zero external 
 1. Near the top right of the repository file list, click the green **`<> Code`** button.
 2. Select **Download ZIP** from the dropdown menu.
 3. Extract the downloaded archive (usually named `CLC_ROG-main.zip`).
-4. **Important:** Rename the extracted folder from `CLC_ROG-main` to **`CLC_ROG`** (WoW will not load the addon if `-main` remains in the folder name).
-5. Move the renamed **`CLC_ROG`** folder into:
+4. You want the **`CLC_ROG`** folder within the folder you download (WoW will not load the addon if `-main` remains in the folder name).
+5. Move the **`CLC_ROG`** folder into:
    `World of Warcraft\Interface\AddOns\`
 6. Confirm `CLC_ROG.toc` and all 9 `.lua` modules sit directly inside `Interface\AddOns\CLC_ROG\`, then restart WoW.
 
