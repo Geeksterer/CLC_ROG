@@ -2,47 +2,60 @@
 
 A lightweight, self-contained PvE Rogue combat HUD for **World of Warcraft 3.3.5a (Wrath of the Lich King)** by **Copper**.
 
-Inspired by `CLC_DK`, **CLC Rogue** packs your Energy, Combo Points, spec-aware rotation priority, core maintenance timers, target cast bar, and situational cooldowns into one clean, compact HUD built with raised glass-style buttons—with zero external library dependencies.
+Rebuilt in **v1.1.0** on the modular `CLC_LOCK` architecture with zero external library dependencies, **CLC Rogue** combines a **3-slot predictive priority queue**, a **prominent Combo Points display**, a **12-slot per-spec tracker**, **Fan of Knives AoE Mode**, **Boss/TTD detection**, **Missing Poison alerts**, and a **Target Cast Bar with Target-of-Target alerts** into one clean, raid-ready HUD for **Combat**, **Assassination**, and **Subtlety** Rogues.
 
 ---
 
-![CLC_ROG Panel](https://i.imgur.com/JkAMV5g.png)
+![CLC_ROG Panel](https://i.imgur.com/CxGKHju.png)
 
 ## Features
 
-* **Automatic Spec Detection:** Automatically detects **Combat**, **Assassination**, or **Subtlety** from your talent trees and adapts the priority queue, maintenance timers, and flanking cooldown loadouts when you swap specs.
-* **Raised Glass Button HUD:** Clean, high-contrast square buttons with thin beveled borders, a subtle raised glass sheen, and large **18pt bold yellow** timer readouts for instant readability in 25-man raids.
-* **Large Priority Queue + Combo Points:**
-  * Side-by-side **Priority Queue** and **Combo Points** squares of matching size.
-  * Combo Points display in bold **orange** at `0–3` and shift to **bright yellow** at `4–5` so you never overcap finishers.
-  * Priority icon tints **red** when out of melee range, dims while waiting on Energy, and displays a **`POOL`** indicator in Assassination when holding Energy for the Envenom buff window.
-* **Spec-Aware Core Priority Engine** *(excludes big situational cooldowns so you control burst timing)*:
-  * **Combat:** Tracks Slice and Dice, optional **Expose Armor Duty**, finisher protection guards at 4–5 CP, optional **Rupture** (uncheck for high-ArP pure Eviscerate builds), Eviscerate, and Sinister Strike.
-  * **Assassination:** Tracks **Hunger for Blood** with raid-wide bleed detection (automatically prompts Rupture/Mutilate if no bleed is on the target), Slice and Dice, optional **Expose Armor Duty**, **Envenom** buff pooling, and Mutilate.
-* **2×2 Maintenance Timer Grid:**
-  * **Combat:** Slice and Dice, Rupture *(if enabled)*, and Expose Armor *(if Expose Duty is enabled)*.
-  * **Assassination:** Slice and Dice, Hunger for Blood, Envenom buff duration, and Deadly Poison stacks/duration *(plus Expose Armor when Expose Duty is enabled)*.
-* **Per-Spec Flanking Cooldown Wings:** Four customizable cooldown slots (2 left, 2 right) saved independently per spec. Active buff durations display first with a highlighted border (including the 20s **Overkill** buff after **Vanish**), then flip to the remaining cooldown timer.
-  * *Combat defaults:* Killing Spree, Blade Flurry | Adrenaline Rush, Tricks of the Trade
-  * *Assassination defaults:* Cold Blood, Vanish *(Overkill)* | Tricks of the Trade, Feint
-* **Full-Width Energy, 1.0s GCD & Target Cast Bar:** Energy bar warns near cap, a slim 1.0s GCD bar runs along the top edge, and the Target Cast Bar highlights gold for Kick-interruptible casts and gray for uninterruptible casts.
-* **Rogue-Only & Always Visible:** Stays visible at all times on Rogue characters (in or out of combat) and automatically disables itself on all other classes.
-* **Killing Spree Minimap Button:** Draggable minimap button for quick access to full settings and raid toggles.
+- **Unified Three-Zone HUD (`442×112`):**
+  - **Left 3×2 Tracker Grid (Slots 1–6):** Core maintenance buffs, target debuffs, poisons, and utility.
+  - **Center Priority Queue + Prominent Combo Points:** A large `72×72` **NOW** primary icon with stacked `34×34` lookahead slots (`2` and `3`), paired directly beside a matching `72×72` **Combo Points** box featuring a full-size scaled numeral, 5-segment pip bar, and gold pulse at `5 CP`.
+  - **Right 3×2 Tracker Grid (Slots 7–12):** Offensive/defensive cooldowns, Engineering gloves, combat potions, trinkets, and racials.
+  - **3-Tier Additive Pulse Glows:** Color-coded alerts for `READY` (gold), `URGENT` (red), and `PROC` (emerald green).
+- **Automatic Dual-Spec Detection:** Automatically detects **Combat**, **Assassination**, or **Subtlety** from your active Dual Spec talent group (with a spellbook fallback) and swaps rotation engines, tracker layouts, and HUD badges automatically.
+- **3-Slot Predictive Priority Engine:** Simulates Energy regeneration (`Vitality`, `Overkill`, `Adrenaline Rush`), `Relentless Strikes` refunds, `Cut to the Chase` refreshes, `Improved Slice and Dice` durations, `1.0s` GCD steps, and off-GCD abilities (`Cold Blood`, `Shadow Dance`, `Premeditation`). Slot 1 shows `OOR` (red), `POOL` (blue/gold), or dimmed low-energy states while Slots 2 & 3 forecast upcoming weaves:
+  - **Combat:** Maintains Slice and Dice, optional **Expose Armor Duty** (TTD-gated), 4–5 CP finisher protection guards, optional TTD-gated **Rupture** (uncheck for pure Eviscerate high-ArP builds), 5-CP Eviscerate, and Sinister Strike.
+  - **Assassination:** Maintains **Hunger for Blood** with raid-wide bleed detection (automatically prompts Garrote/Rupture if no bleed is up), Slice and Dice opener/rescue (respects Cut to the Chase), optional **Expose Armor Duty**, **Energy-pooled 4–5 CP Envenom**, and Mutilate.
+  - **Subtlety (Full PvE Support):** Handles Stealth and **Shadow Dance** windows (`Premeditation` + `Ambush` burst), Slice and Dice, optional **Expose Armor Duty**, TTD-gated **Rupture**, Eviscerate, and selectable **Hemorrhage** vs. **Backstab** primary builders (automatically maintaining the Hemorrhage debuff when using Backstab).
+  - **Optional Major DPS CDs:** Major boss cooldowns (`Killing Spree`, `Blade Flurry`, `Adrenaline Rush`, `Cold Blood`, `Shadow Dance`) stay tracker-only by default, with an opt-in checkbox to weave them into the priority queue on bosses.
+- **Fan of Knives AoE Mode:** Casting **Fan of Knives** activates a `4.5s` AoE grace window and switches the bottom phase badge to cyan (`AOE XX%`). The queue holds calm `FOK` standby while still surfacing critical upkeep (`Hunger for Blood`, `Slice and Dice`, and 4–5 CP `Envenom` buff upkeep in Assassination). Casting any single-target builder or finisher exits AoE Mode immediately.
+- **12-Slot Categorized Trackers (Saved Per Spec):** Configure all 12 slots independently per spec across 5 categories (*Self Buffs & Procs*, *Target Debuffs & Poisons*, *Offensive Cooldowns*, *Utility & Defensives*, and *Items & Racials*).
+  - Supports **Deadly Poison** stacks/timer, **Wound Poison**, **Master Poisoner**, **Expose Armor** (with 5-stack Sunder Armor fallback), **Vanish → Overkill** buff-to-CD transitions, **Engineering Gloves** (`Hyperspeed Accelerators` and `Hand-Mounted Pyro Rocket`), **Combat Potions** (`Potion of Speed` / `Indestructible Potion` with bag count and combat lockout), **Trinkets 1 & 2**, and **Rogue Racials**.
+  - **Out-of-Range Tinting:** Automatically tints `Killing Spree` (10 yd), `Tricks of the Trade` (20 yd friendly), `Kick`, `Dismantle`, and `Shadowstep` red when out of range.
+- **Energy Bar, 1.0s GCD Bar & Execute/Phase Badge:** Wide Energy bar with a configurable Energy Pool/Cap Buffer tick mark and near-cap orange combat warning, slim `1.0s` GCD sweep bar along the top edge, and a spec/execute/AoE phase badge.
+- **Target Cast Bar + Target-of-Target Pill:** Auto-hiding cast bar above the HUD (gold for Kick-interruptible casts, cyan for channels, gray for uninterruptible casts) paired with a class-colored **Target-of-Target** pill that flashes urgent red `» YOU «` if a boss snaps onto you (e.g., Lich King Defile).
+- **Docked Sub-Badges (Missing Poison Alert & Time-To-Die):**
+  - **Weapon Poison Alert:** Docked beneath the Energy bar; flashes red when Main-Hand or Off-Hand poison is missing and displays a calm amber heads-up out of combat when `< 5m` remain.
+  - **Time-To-Die (TTD) Engine:** Heroism/Bloodlust-adjusted linear regression across 3.3.5a raid bosses and encounter adds (accounting for Lich King's 10% finish, hiding automatically on training dummies or immune/air phases). Also gates short-TTD `Rupture` and `Expose Armor` prompts.
+- **Standalone 4-Tab Config Window, Font Picker & Test Mode:** Movable Lua options frame (`General`, `Combat`, `Assassination`, `Subtlety`), live-preview Blizzard font selector (`Friz Quadrata`, `Skurri`, `Arial Narrow`, `Morpheus`), `/clcrog test` preview mode, visibility rules (`Always`, `Combat`, `Target`), and a draggable **Killing Spree** minimap button.
+- **Rogue-Only Guard:** Automatically stays completely dormant on all non-Rogue characters.
 
 ---
 
 ## Download & Installation
 
+> **Upgrading from v1.0.x?** Delete the old `CLC_ROG` folder completely before installing **v1.1.0** so the retired `CLC_ROG.lua` and `CLC_ROG_Options.xml` files are removed cleanly.
+
 ### Option 1: Download from Releases (Recommended)
 
 1. On the right side of this GitHub repository page, click **Releases** (or **Latest**).
-2. Under **Assets** for the latest release, download the `.zip` file (e.g., `CLC_ROG-v1.0.1.zip`).
+2. Under **Assets** for the latest release, download the `.zip` file (e.g., `CLC_ROG-v1.1.0.zip`).
 3. Extract the `.zip` archive into your WoW AddOns folder:
    `World of Warcraft\Interface\AddOns\`
-4. Verify the extracted folder is named **`CLC_ROG`** and contains the addon files directly inside it:
-   * `Interface\AddOns\CLC_ROG\CLC_ROG.toc`
-   * `Interface\AddOns\CLC_ROG\CLC_ROG.lua`
-   * `Interface\AddOns\CLC_ROG\CLC_ROG_Options.xml`
+4. Verify the extracted folder is named **`CLC_ROG`** and contains all 10 addon files directly inside it:
+   - `Interface\AddOns\CLC_ROG\CLC_ROG.toc`
+   - `Interface\AddOns\CLC_ROG\Core.lua`
+   - `Interface\AddOns\CLC_ROG\UI.lua`
+   - `Interface\AddOns\CLC_ROG\BossDetect.lua`
+   - `Interface\AddOns\CLC_ROG\Trackers.lua`
+   - `Interface\AddOns\CLC_ROG\Rotation.lua`
+   - `Interface\AddOns\CLC_ROG\Rot_Combat.lua`
+   - `Interface\AddOns\CLC_ROG\Rot_Assa.lua`
+   - `Interface\AddOns\CLC_ROG\Rot_Sub.lua`
+   - `Interface\AddOns\CLC_ROG\Options.lua`
 5. Launch WoW (or run `/reload` if already logged in) and make sure **CLC Rogue** is enabled on the character select **AddOns** list.
 
 ### Option 2: Download via the Green "Code" Button
@@ -53,49 +66,66 @@ Inspired by `CLC_DK`, **CLC Rogue** packs your Energy, Combo Points, spec-aware 
 4. **Important:** Rename the extracted folder from `CLC_ROG-main` to **`CLC_ROG`** (WoW will not load the addon if `-main` remains in the folder name).
 5. Move the renamed **`CLC_ROG`** folder into:
    `World of Warcraft\Interface\AddOns\`
-6. Confirm `CLC_ROG.toc`, `CLC_ROG.lua`, and `CLC_ROG_Options.xml` sit directly inside `Interface\AddOns\CLC_ROG\`, then restart WoW.
+6. Confirm `CLC_ROG.toc` and all 9 `.lua` modules sit directly inside `Interface\AddOns\CLC_ROG\`, then restart WoW.
 
 ---
 
 ## How to Use
 
 ### Positioning & Locking the HUD
-* On first install, the HUD starts **unlocked** with a green border and an `UNLOCKED - Drag to move` label beneath it.
-* **Left-click and drag** anywhere on the HUD or its cooldown wings to move it where you want.
-* Once positioned, lock it via **Options ? Lock Frame**, **Right-click Minimap Button ? Lock Frame**, or `/clcrog lock`.
-* Locking only prevents accidental dragging—the HUD remains visible at all times while playing a Rogue.
+- On first install, the HUD starts **unlocked** with a green border and a `CLC Rogue - Drag to move (/clcrog lock)` banner above it.
+- **Left-click and drag** anywhere on the HUD to position it.
+- Lock it via **Config → General → Lock Frame (Click-Through)**, **Right-click Minimap Button**, or `/clcrog lock`.
+- Locking enables click-through so the HUD never intercepts mouse clicks during combat.
 
 ### Minimap Button (Killing Spree Icon)
-* **Left-Click:** Opens the **CLC Rogue** Interface Options panel.
-* **Right-Click:** Opens the quick menu to toggle **Lock Frame**, **Expose Armor Duty**, **Use Rupture (Combat)**, or jump to **Full Settings**.
-* **Left-Click & Drag:** Moves the button around the minimap border.
+- **Left-Click:** Opens or closes the **CLC Rogue** configuration window.
+- **Right-Click:** Locks or unlocks the HUD frame.
+- **Left-Click & Drag:** Moves the button around the minimap border.
 
 ### Slash Commands
 
+Both `/clcrog` and `/clcr` are supported:
+
 | Command | Action |
 | :--- | :--- |
-| `/clcrog` or `/clcrogue` | Opens the CLC Rogue Options panel |
-| `/clcrog unlock` | Unlocks the HUD for dragging |
-| `/clcrog lock` | Locks the HUD in place |
-| `/clcrog reset` | Resets HUD position to screen center-bottom |
+| `/clcrog config [tab]` | Opens the movable configuration window (optional tab: `general`, `combat`, `assa`, `sub`) |
+| `/clcrog test` | Toggles full HUD preview mode (icons, 5 CP, timers, cast bar, TTD, poison alert, pulsing glows) |
+| `/clcrog lock` / `unlock` | Locks (click-through) or unlocks HUD dragging |
+| `/clcrog scale <0.5-2.0>` | Resizes the HUD frame |
+| `/clcrog vis <always\|combat\|target>` | Sets HUD visibility rule |
+| `/clcrog minimap` | Shows or hides the Killing Spree minimap button |
+| `/clcrog spec` | Prints detected active spec, Dual Spec group, and talent split |
+| `/clcrog debug` | Prints a live snapshot of Energy, CP, AoE state, TTD, and 3-slot queue reasoning |
+| `/clcrog reset` | Resets HUD position and scale to defaults |
 
-### Options Panel
-Open settings via the minimap button, `/clcrog`, or **ESC ? Interface ? AddOns ? CLC Rogue**:
-* Toggle individual HUD modules (Cast Bar, Priority Icon, GCD Bar, Combo Points, Energy Bar, Buff & Debuff Timers, Left/Right Cooldown Wings, Minimap Button).
-* Toggle **Use Rupture (Combat)** and **Expose Armor Duty** for encounter-specific raid setups.
-* Customize all 4 cooldown wing slots independently for each spec.
-* Adjust **Scale** (`0.5 – 5.0`) and **Backdrop Opacity** (`0 – 1`).
+### Configuration Window
+Open settings via the **Killing Spree** minimap button, `/clcrog config`, or **ESC → Interface → AddOns → CLC Rogue**:
+- **General Tab:** Frame lock, minimap toggle, `1.0s` GCD bar, Target Cast Bar & Target-of-Target pill, TTD badge, Missing/Low Poison alert, Visibility rule, live-preview **HUD Font** selector, Tracked Combat Potion, Frame Scale slider, **Expose Armor Duty**, opt-in **Suggest Major DPS CDs in Queue**, Energy Pool/Cap Buffer, Slice and Dice Urgent Refresh, and Rupture Minimum TTD sliders.
+- **Combat Tab:** Toggle **Use Rupture in Combat Rotation** and customize all 12 Combat tracker slots.
+- **Assassination Tab:** Tune the **Hunger for Blood Refresh** slider and customize all 12 Assassination tracker slots.
+- **Subtlety Tab:** Choose your primary combo builder (**Hemorrhage** vs. **Backstab + Hemo Debuff**) and customize all 12 Subtlety tracker slots.
 
 ---
 
 ## Changelog
 
+### v1.1.0
+- **Modular Pure-Lua Rewrite (`CLC_LOCK` Architecture):** Split the legacy monolithic addon and XML panel into 9 focused Lua modules (`Core`, `UI`, `BossDetect`, `Trackers`, `Rotation`, `Rot_Combat`, `Rot_Assa`, `Rot_Sub`, `Options`) with zero XML and zero external libraries.
+- **Redesigned Three-Zone HUD (`442×112`):** Upgraded to Left/Right 3×2 tracker grids (12 total slots), a 3-slot predictive priority queue (`NOW`, `2`, `3`), a prominent `72×72` Combo Points box with 5-segment pips and 5-CP gold glow, a wide Energy bar with Pool/Cap tick mark, and 3-tier additive pulse glows.
+- **3-Slot Predictive Rotation & Full Subtlety PvE Support:** Replaced single-move lookup with an Energy/CP/GCD lookahead simulator across dedicated **Combat**, **Assassination**, and **Subtlety** engines (including Shadow Dance + Premeditation + Ambush windows and opt-in boss cooldown suggestions).
+- **Fan of Knives AoE Mode:** Added automatic AoE detection with a `4.5s` grace window, cyan `AOE XX%` badge, and critical buff upkeep (`HfB`, `SnD`, `Envenom` buff) without breaking AoE state.
+- **Boss Detection, Lust-Adjusted TTD & Defile Cast Target Alert:** Added 3.3.5a raid boss/encounter-add tables, Heroism/Bloodlust-normalized Time-To-Die regression (gating short-TTD `Rupture` and `Expose Armor`), and a Target-of-Target pill beside the Target Cast Bar that flashes red `» YOU «`.
+- **Docked Missing/Low Poison Alert:** Added automatic Main-Hand and Off-Hand weapon poison monitoring beneath the Energy bar.
+- **Expanded 12-Slot Tracker Engine:** Added Combat Potions (`Speed` / `Indestructible`), Trinket 1 & 2, Rogue Racials, Wound Poison, Master Poisoner, 5-stack Sunder Armor fallback for Expose Armor, Engineering Gloves (`Hyperspeed Accelerators` & `Pyro Rocket`), and range checks on `Killing Spree`, `Tricks`, `Kick`, `Dismantle`, and `Shadowstep`.
+- **Movable 4-Tab Config Window & Test Mode:** Added a standalone Escape-closable tabbed options frame with categorized 2-level slot dropdowns, live-preview Blizzard font selector, visibility modes, and `/clcrog test` preview for all 3 specs.
+
 ### v1.0.1
-* **Visual Overhaul:** Rebuilt all ability, timer, cooldown, and Combo Point squares with a raised glass button style, thin beveled borders, and subtle gloss highlights.
-* **Enlarged Layout & Matching Combo Points:** Expanded the HUD footprint and moved Combo Points into a full-size square directly beside the Priority Queue button, scaled to fill the box cleanly.
-* **18pt Bold Yellow Timers:** Upgraded all buff, debuff, and cooldown timer readouts to 18pt bold yellow text for rapid glanceability in raids.
-* **Locking Visibility Fix:** Fixed an issue where locking the frame hid the HUD out of combat; the HUD now stays visible at all times on Rogue characters and hides only on non-Rogue classes.
-* **Dynamic TOC Metadata:** Removed hardcoded version strings from Lua—version and author metadata now pull directly from `CLC_ROG.toc` and display in the Options title (`CLC Rogue by Copper`).
+- **Visual Overhaul:** Rebuilt all ability, timer, cooldown, and Combo Point squares with a raised glass button style, thin beveled borders, and subtle gloss highlights.
+- **Enlarged Layout & Matching Combo Points:** Expanded the HUD footprint and moved Combo Points into a full-size square directly beside the Priority Queue button, scaled to fill the box cleanly.
+- **18pt Bold Yellow Timers:** Upgraded all buff, debuff, and cooldown timer readouts to 18pt bold yellow text for rapid glanceability in raids.
+- **Locking Visibility Fix:** Fixed an issue where locking the frame hid the HUD out of combat; the HUD now stays visible at all times on Rogue characters and hides only on non-Rogue classes.
+- **Dynamic TOC Metadata:** Removed hardcoded version strings from Lua—version and author metadata now pull directly from `CLC_ROG.toc` and display in the Options title (`CLC Rogue by Copper`).
 
 ### v1.0.0
-* Initial release for World of Warcraft 3.3.5a with Combat and Assassination spec detection, core priority engine, Expose Armor duty support, per-spec cooldown wings, and Killing Spree minimap button.
+- Initial release for World of Warcraft 3.3.5a with Combat and Assassination spec detection, core priority engine, Expose Armor duty support, per-spec cooldown wings, and Killing Spree minimap button.
