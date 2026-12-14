@@ -733,8 +733,8 @@ function Options:BuildSpecTab(pane, specKey, specTitle)
     sep:SetPoint("TOPRIGHT", pane, "TOPRIGHT", -12, -88)
 
     -- 12 Configurable Tracker Slots (Left 1-6 | Right 7-12)
-    CreateSectionHeader(pane, "Left Grid â€” Slots 1â€“6 (Buffs & Debuffs)", 14, -96)
-    CreateSectionHeader(pane, "Right Grid â€” Slots 7â€“12 (CDs & Items)", 286, -96)
+    CreateSectionHeader(pane, "Left Grid - Slots 1-6 (Buffs & Debuffs)", 14, -96)
+    CreateSectionHeader(pane, "Right Grid - Slots 7-12 (CDs & Items)", 286, -96)
 
     for i = 1, 6 do
         local rowY = -118 - ((i - 1) * 38)
