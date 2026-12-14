@@ -11,11 +11,43 @@ local GetSpellInfo = GetSpellInfo
 local GetNumTalents = GetNumTalents
 local GetTalentInfo = GetTalentInfo
 local IsSpellInRange = IsSpellInRange
+local tonumber = tonumber
 local max = math.max
 local min = math.min
 
 local AOE_GRACE_SECONDS = 4.5
 local ROGUE_GCD = 1.0
+local KILLING_SPREE_DURATION = 2.0
+
+-- Persistent reusable simulation and queue tables (zero per-tick allocations)
+local simState = {}
+local queuePool = { {}, {}, {} }
+
+-- File-level helpers (hoisted out of hot-path functions to avoid per-tick closure allocations)
+local function DecTimer(v, dt)
+    v = (v or 0) - dt
+    return (v > 0) and v or 0
+end
+
+local function MyBuffRem(st, spellMeta)
+    local b = st.playerBuffs[spellMeta.name]
+    return (b and b.hasTimer) and (b.remaining or 0) or 0
+end
+
+local function MyDebuffRem(st, spellMeta)
+    local d = st.myDebuffs[spellMeta.name]
+    return (d and d.hasTimer) and (d.remaining or 0) or 0
+end
+
+local function AnyDebuffRem(st, spellMeta)
+    local d = st.myDebuffs[spellMeta.name] or st.anyDebuffs[spellMeta.name]
+    return (d and d.hasTimer) and (d.remaining or 0) or 0
+end
+
+local function ActiveCD(spellMeta)
+    local rem, _, dur = ns.Trackers:GetSpellCD(spellMeta.name)
+    return (dur and dur > 1.5) and rem or 0
+end
 
 local function SpellMeta(spellID, tag, isTargeted, isOffGCD, cpDelta, isFinisher)
     local name, _, icon = GetSpellInfo(spellID)
@@ -246,31 +278,26 @@ function Rotation:AdvanceSim(sim, dt)
     local regen = self:GetEnergyRegen(sim)
     sim.energy = min(sim.energyMax, sim.energy + (regen * dt))
 
-    local function dec(v)
-        v = (v or 0) - dt
-        return (v > 0) and v or 0
-    end
+    sim.sndRem             = DecTimer(sim.sndRem, dt)
+    sim.hfbRem             = DecTimer(sim.hfbRem, dt)
+    sim.envenomRem         = DecTimer(sim.envenomRem, dt)
+    sim.overkillRem        = DecTimer(sim.overkillRem, dt)
+    sim.coldBloodRem       = DecTimer(sim.coldBloodRem, dt)
+    sim.rupRem             = DecTimer(sim.rupRem, dt)
+    sim.eaRem              = DecTimer(sim.eaRem, dt)
+    sim.hemoRem            = DecTimer(sim.hemoRem, dt)
+    sim.dpRem              = DecTimer(sim.dpRem, dt)
+    sim.killingSpreeRem    = DecTimer(sim.killingSpreeRem, dt)
+    sim.bladeFlurryRem     = DecTimer(sim.bladeFlurryRem, dt)
+    sim.adrenalineRushRem  = DecTimer(sim.adrenalineRushRem, dt)
+    sim.shadowDanceRem     = DecTimer(sim.shadowDanceRem, dt)
 
-    sim.sndRem             = dec(sim.sndRem)
-    sim.hfbRem             = dec(sim.hfbRem)
-    sim.envenomRem         = dec(sim.envenomRem)
-    sim.overkillRem        = dec(sim.overkillRem)
-    sim.coldBloodRem       = dec(sim.coldBloodRem)
-    sim.rupRem             = dec(sim.rupRem)
-    sim.eaRem              = dec(sim.eaRem)
-    sim.hemoRem            = dec(sim.hemoRem)
-    sim.dpRem              = dec(sim.dpRem)
-    sim.killingSpreeRem    = dec(sim.killingSpreeRem)
-    sim.bladeFlurryRem     = dec(sim.bladeFlurryRem)
-    sim.adrenalineRushRem  = dec(sim.adrenalineRushRem)
-    sim.shadowDanceRem     = dec(sim.shadowDanceRem)
-
-    sim.killingSpreeCD     = dec(sim.killingSpreeCD)
-    sim.bladeFlurryCD      = dec(sim.bladeFlurryCD)
-    sim.adrenalineRushCD   = dec(sim.adrenalineRushCD)
-    sim.coldBloodCD        = dec(sim.coldBloodCD)
-    sim.shadowDanceCD      = dec(sim.shadowDanceCD)
-    sim.premedCD           = dec(sim.premedCD)
+    sim.killingSpreeCD     = DecTimer(sim.killingSpreeCD, dt)
+    sim.bladeFlurryCD      = DecTimer(sim.bladeFlurryCD, dt)
+    sim.adrenalineRushCD   = DecTimer(sim.adrenalineRushCD, dt)
+    sim.coldBloodCD        = DecTimer(sim.coldBloodCD, dt)
+    sim.shadowDanceCD      = DecTimer(sim.shadowDanceCD, dt)
+    sim.premedCD           = DecTimer(sim.premedCD, dt)
 
     if sim.dpRem <= 0 then sim.dpStacks = 0 end
 end
@@ -357,7 +384,7 @@ function Rotation:ApplySpellOutcome(sim, spell, spec, isPool)
 
     elseif spell == RS.KILLING_SPREE then
         sim.killingSpreeCD = 120
-        sim.killingSpreeRem = 2.5
+        sim.killingSpreeRem = KILLING_SPREE_DURATION
 
     elseif spell == RS.BLADE_FLURRY then
         sim.bladeFlurryCD = 120
@@ -369,7 +396,9 @@ function Rotation:ApplySpellOutcome(sim, spell, spec, isPool)
 
     elseif spell == RS.GARROTE then
         sim.targetHasBleed = true
-        sim.isStealthed = false
+        if sim.shadowDanceRem <= 0.1 then
+            sim.isStealthed = false
+        end
         sim.cp = min(5, sim.cp + 1)
 
     elseif spell == RS.AMBUSH then
@@ -386,74 +415,53 @@ function Rotation:ApplySpellOutcome(sim, spell, spec, isPool)
         sim.cp = min(5, sim.cp + spell.cpDelta)
     end
 
-    -- Advance by 1.0s Rogue GCD (or 2.5s for Killing Spree lock-in)
-    local step = (spell == RS.KILLING_SPREE) and 2.5 or ROGUE_GCD
+    -- Advance by 1.0s Rogue GCD (or 2.0s for Killing Spree's 5 strikes at 0.0..2.0s)
+    local step = (spell == RS.KILLING_SPREE) and KILLING_SPREE_DURATION or ROGUE_GCD
     self:AdvanceSim(sim, step)
 end
 
 function Rotation:BuildSimState(spec)
     local st = ns.state
     local S = ns.Spells
+    local sim = simState
 
-    local function myBuffRem(spellMeta)
-        local b = st.playerBuffs[spellMeta.name]
-        return (b and b.hasTimer) and (b.remaining or 0) or 0
-    end
+    sim.timeOffset = 0
+    sim.inCombat = st.inCombat
+    sim.targetHP = st.targetHP
+    sim.targetTTD = st.targetTTD
+    sim.isBoss = st.isBoss
+    sim.isEncounterAdd = st.isEncounterAdd
+    sim.isStealthed = st.isStealthed
+    sim.cp = st.cp
+    sim.energy = st.energy
+    sim.energyMax = st.energyMax
+    sim.targetHasBleed = st.targetHasBleed
+    sim.dpStacks = st.deadlyPoisonStacks
+    sim.dpRem = st.deadlyPoisonRem
 
-    local function myDebuffRem(spellMeta)
-        local d = st.myDebuffs[spellMeta.name]
-        return (d and d.hasTimer) and (d.remaining or 0) or 0
-    end
+    -- Player Buffs
+    sim.sndRem = MyBuffRem(st, S.SLICE_AND_DICE)
+    sim.hfbRem = MyBuffRem(st, S.HUNGER_FOR_BLOOD)
+    sim.envenomRem = MyBuffRem(st, S.ENVENOM)
+    sim.overkillRem = MyBuffRem(st, S.OVERKILL)
+    sim.coldBloodRem = st.playerBuffs[S.COLD_BLOOD.name] and 30 or 0
+    sim.killingSpreeRem = MyBuffRem(st, S.KILLING_SPREE)
+    sim.bladeFlurryRem = MyBuffRem(st, S.BLADE_FLURRY)
+    sim.adrenalineRushRem = MyBuffRem(st, S.ADRENALINE_RUSH)
+    sim.shadowDanceRem = MyBuffRem(st, S.SHADOW_DANCE)
 
-    local function anyDebuffRem(spellMeta)
-        local d = st.myDebuffs[spellMeta.name] or st.anyDebuffs[spellMeta.name]
-        return (d and d.hasTimer) and (d.remaining or 0) or 0
-    end
+    -- Target Debuffs
+    sim.rupRem = MyDebuffRem(st, S.RUPTURE)
+    sim.eaRem = AnyDebuffRem(st, S.EXPOSE_ARMOR)
+    sim.hemoRem = AnyDebuffRem(st, S.HEMORRHAGE)
 
-    local function activeCD(spellMeta)
-        local rem, _, dur = ns.Trackers:GetSpellCD(spellMeta.name)
-        return (dur and dur > 1.5) and rem or 0
-    end
-
-    local sim = {
-        timeOffset = 0,
-        inCombat = st.inCombat,
-        targetHP = st.targetHP,
-        targetTTD = st.targetTTD,
-        isBoss = st.isBoss,
-        isEncounterAdd = st.isEncounterAdd,
-        isStealthed = st.isStealthed,
-        cp = st.cp,
-        energy = st.energy,
-        energyMax = st.energyMax,
-        targetHasBleed = st.targetHasBleed,
-        dpStacks = st.deadlyPoisonStacks,
-        dpRem = st.deadlyPoisonRem,
-
-        -- Player Buffs
-        sndRem = myBuffRem(S.SLICE_AND_DICE),
-        hfbRem = myBuffRem(S.HUNGER_FOR_BLOOD),
-        envenomRem = myBuffRem(S.ENVENOM),
-        overkillRem = myBuffRem(S.OVERKILL),
-        coldBloodRem = st.playerBuffs[S.COLD_BLOOD.name] and 30 or 0,
-        killingSpreeRem = myBuffRem(S.KILLING_SPREE),
-        bladeFlurryRem = myBuffRem(S.BLADE_FLURRY),
-        adrenalineRushRem = myBuffRem(S.ADRENALINE_RUSH),
-        shadowDanceRem = myBuffRem(S.SHADOW_DANCE),
-
-        -- Target Debuffs
-        rupRem = myDebuffRem(S.RUPTURE),
-        eaRem = anyDebuffRem(S.EXPOSE_ARMOR),
-        hemoRem = anyDebuffRem(S.HEMORRHAGE),
-
-        -- Cooldowns
-        killingSpreeCD = activeCD(S.KILLING_SPREE),
-        bladeFlurryCD = activeCD(S.BLADE_FLURRY),
-        adrenalineRushCD = activeCD(S.ADRENALINE_RUSH),
-        coldBloodCD = activeCD(S.COLD_BLOOD),
-        shadowDanceCD = activeCD(S.SHADOW_DANCE),
-        premedCD = activeCD(S.PREMEDITATION),
-    }
+    -- Cooldowns
+    sim.killingSpreeCD = ActiveCD(S.KILLING_SPREE)
+    sim.bladeFlurryCD = ActiveCD(S.BLADE_FLURRY)
+    sim.adrenalineRushCD = ActiveCD(S.ADRENALINE_RUSH)
+    sim.coldBloodCD = ActiveCD(S.COLD_BLOOD)
+    sim.shadowDanceCD = ActiveCD(S.SHADOW_DANCE)
+    sim.premedCD = ActiveCD(S.PREMEDITATION)
 
     -- Project forward past remaining active 1.0s GCD so Slot 1 shows what to press next
     if st.gcdRemaining and st.gcdRemaining > 0.05 then
@@ -563,7 +571,12 @@ function Rotation:Update()
                 end
 
                 ns.UI:SetPrioritySlot(slot, spell.icon, flashMode, cdStart, cdDur, spell.tag, tintState)
-                self.lastQueue[slot] = { tag = spell.tag, name = spell.name, reason = reason or "rotation" }
+
+                local q = queuePool[slot]
+                q.tag = spell.tag
+                q.name = spell.name
+                q.reason = reason or "rotation"
+                self.lastQueue[slot] = q
 
                 if not aoeStandbyShown then
                     self:ApplySpellOutcome(sim, spell, spec, isPool)
@@ -602,6 +615,7 @@ function Rotation:HandlePlayerCastSignal(spellName)
 end
 
 local rFrame = CreateFrame("Frame", "CLC_ROG_RotationEvents")
+rFrame:Hide()
 rFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 rFrame:RegisterEvent("PLAYER_TALENT_UPDATE")
 rFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
@@ -612,32 +626,54 @@ rFrame:RegisterEvent("UNIT_AURA")
 rFrame:RegisterEvent("UNIT_COMBO_POINTS")
 rFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
+-- Coalesce bursty combat/aura events (including 25-man target UNIT_AURA) into a single next-frame refresh
+local function MarkDirty()
+    if not ns.testMode then
+        rFrame:Show()
+    end
+end
+
+rFrame:SetScript("OnUpdate", function(self)
+    self:Hide()
+    if ns.testMode then return end
+    if ns.Trackers and ns.Trackers.Update then
+        ns.Trackers:Update()
+    end
+    Rotation:Update()
+end)
+
 rFrame:SetScript("OnEvent", function(_, event, unit, spellName)
     if event == "PLAYER_ENTERING_WORLD"
         or event == "PLAYER_TALENT_UPDATE"
         or event == "ACTIVE_TALENT_GROUP_CHANGED"
         or event == "SPELLS_CHANGED" then
         Rotation:CheckTalents()
+        MarkDirty()
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         Rotation.aoeModeUntil = 0
         Rotation.aoeSpell = nil
         ns.state.aoeMode = false
         ns.state.aoeSpell = nil
+        MarkDirty()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
-        if not ns.testMode and ns.Trackers then
-            ns.Trackers:RefreshState()
-            Rotation:Update()
+        MarkDirty()
+
+    elseif event == "UNIT_AURA" then
+        if unit == "player" or unit == "target" then
+            MarkDirty()
         end
 
-    elseif unit == "player" then
-        if event == "UNIT_SPELLCAST_SUCCEEDED" then
-            Rotation:HandlePlayerCastSignal(spellName)
+    elseif event == "UNIT_COMBO_POINTS" then
+        if unit == "player" or unit == "vehicle" then
+            MarkDirty()
         end
-        if not ns.testMode and ns.Trackers then
-            ns.Trackers:RefreshState()
-            Rotation:Update()
+
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if unit == "player" then
+            Rotation:HandlePlayerCastSignal(spellName)
+            MarkDirty()
         end
     end
 end)
