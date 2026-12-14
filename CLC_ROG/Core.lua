@@ -1,501 +1,679 @@
 local addonName, ns = ...
-CLC_ROG = ns
+if not ns.isRogue then return end
 
-local _, playerClass = UnitClass("player")
-ns.isRogue = (playerClass == "ROGUE")
-ns.addonName = addonName
-ns.longName = "CLC Rogue"
-ns.version = GetAddOnMetadata(addonName, "Version") or ""
-ns.spec = "COMBAT"
-ns.specSource = "INIT"
-ns.inCombat = false
-ns.testMode = false
+local Rotation = {}
+ns.Rotation = Rotation
+Rotation.engines = {}
+Rotation.lastQueue = {}
 
--- Built-in 3.3.5a Blizzard fonts
-ns.FONTS = {
-    { key = "FrizQuadrata", label = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF" },
-    { key = "Skurri",       label = "Skurri",        path = "Fonts\\SKURRI.TTF" },
-    { key = "ArialNarrow",  label = "Arial Narrow",  path = "Fonts\\ARIALN.TTF" },
-    { key = "Morpheus",     label = "Morpheus",      path = "Fonts\\MORPHEUS.TTF" },
+local GetTime = GetTime
+local GetSpellInfo = GetSpellInfo
+local GetNumTalents = GetNumTalents
+local GetTalentInfo = GetTalentInfo
+local IsSpellInRange = IsSpellInRange
+local tonumber = tonumber
+local max = math.max
+local min = math.min
+
+local AOE_GRACE_SECONDS = 4.5
+local ROGUE_GCD = 1.0
+local KILLING_SPREE_DURATION = 2.0
+
+-- Persistent reusable simulation and queue tables (zero per-tick allocations)
+local simState = {}
+local queuePool = { {}, {}, {} }
+
+-- File-level helpers (hoisted out of hot-path functions to avoid per-tick closure allocations)
+local function DecTimer(v, dt)
+    v = (v or 0) - dt
+    return (v > 0) and v or 0
+end
+
+local function MyBuffRem(st, spellMeta)
+    local b = st.playerBuffs[spellMeta.name]
+    return (b and b.hasTimer) and (b.remaining or 0) or 0
+end
+
+local function MyDebuffRem(st, spellMeta)
+    local d = st.myDebuffs[spellMeta.name]
+    return (d and d.hasTimer) and (d.remaining or 0) or 0
+end
+
+local function AnyDebuffRem(st, spellMeta)
+    local d = st.myDebuffs[spellMeta.name] or st.anyDebuffs[spellMeta.name]
+    return (d and d.hasTimer) and (d.remaining or 0) or 0
+end
+
+local function ActiveCD(spellMeta)
+    local rem, _, dur = ns.Trackers:GetSpellCD(spellMeta.name)
+    return (dur and dur > 1.5) and rem or 0
+end
+
+local function SpellMeta(spellID, tag, isTargeted, isOffGCD, cpDelta, isFinisher)
+    local name, _, icon = GetSpellInfo(spellID)
+    return {
+        id = spellID,
+        name = name or "",
+        icon = icon or "Interface\\Icons\\INV_Misc_QuestionMark",
+        tag = tag or "",
+        isTargeted = isTargeted and true or false,
+        isOffGCD = isOffGCD and true or false,
+        cpDelta = cpDelta or 0,
+        isFinisher = isFinisher and true or false,
+    }
+end
+
+-- Core rotational spell catalog (localized 3.3.5a names + icons via GetSpellInfo)
+local RS = {
+    -- Builders
+    SINISTER_STRIKE  = SpellMeta(48638, "SS",   true,  false, 1, false),
+    MUTILATE         = SpellMeta(48666, "MUT",  true,  false, 2, false),
+    HEMORRHAGE       = SpellMeta(48660, "HEM",  true,  false, 1, false),
+    BACKSTAB         = SpellMeta(48657, "BS",   true,  false, 1, false),
+    AMBUSH           = SpellMeta(48691, "AMB",  true,  false, 2, false),
+    GARROTE          = SpellMeta(48676, "GAR",  true,  false, 1, false),
+
+    -- Finishers
+    SLICE_AND_DICE   = SpellMeta(6774,  "SND",  false, false, 0, true),
+    EVISCERATE       = SpellMeta(48668, "EVIS", true,  false, 0, true),
+    RUPTURE          = SpellMeta(48672, "RUP",  true,  false, 0, true),
+    ENVENOM          = SpellMeta(57993, "ENV",  true,  false, 0, true),
+    EXPOSE_ARMOR     = SpellMeta(8647,  "EA",   true,  false, 0, true),
+
+    -- Buffs & AoE
+    HUNGER_FOR_BLOOD = SpellMeta(51662, "HFB",  false, false, 0, false),
+    FAN_OF_KNIVES    = SpellMeta(51723, "FOK",  false, false, 0, false),
+
+    -- Optional Major Cooldowns & Off-GCD Abilities
+    KILLING_SPREE    = SpellMeta(51690, "KS",   true,  false, 0, false),
+    BLADE_FLURRY     = SpellMeta(13877, "BF",   false, false, 0, false),
+    ADRENALINE_RUSH  = SpellMeta(13750, "AR",   false, false, 0, false),
+    COLD_BLOOD       = SpellMeta(14177, "CB",   false, true,  0, false),
+    SHADOW_DANCE     = SpellMeta(51713, "SD",   false, true,  0, false),
+    PREMEDITATION    = SpellMeta(14183, "PRE",  true,  true,  2, false),
+}
+Rotation.Spells = RS
+
+local AOE_TRIGGERS = {
+    [RS.FAN_OF_KNIVES.name] = RS.FAN_OF_KNIVES,
 }
 
-ns.FONT_MAP = {}
-for i = 1, #ns.FONTS do
-    ns.FONT_MAP[ns.FONTS[i].key] = ns.FONTS[i]
-end
-
-function ns:GetFontPath()
-    local key = (ns.db and ns.db.font) or "FrizQuadrata"
-    local entry = ns.FONT_MAP[key] or ns.FONTS[1]
-    return entry.path
-end
-
--- 3.3.5a safe icon helper using GetSpellInfo (avoids GetSpellTexture spellID quirks)
-function ns:GetSpellIcon(spellID)
-    if not spellID then
-        return "Interface\\Icons\\INV_Misc_QuestionMark"
-    end
-    local _, _, icon = GetSpellInfo(spellID)
-    return icon or "Interface\\Icons\\INV_Misc_QuestionMark"
-end
-
--- In 3.3.5a, GetSpellInfo(spellName) returns non-nil only if the spell is in the player's spellbook
-local function PlayerKnowsSpell(spellID)
-    local name = GetSpellInfo(spellID)
-    if not name or name == "" then
-        return false
-    end
-    return (GetSpellInfo(name) ~= nil)
-end
-
--- Default SavedVariables schema
-ns.defaults = {
-    locked = false,
-    scale = 1.0,
-    font = "FrizQuadrata",
-    visibility = "ALWAYS", -- "ALWAYS", "COMBAT", "TARGET"
-    showGCD = true, -- 1.0s Global Cooldown bar along top edge
-    showTargetCastBar = true, -- Auto-hiding top target cast bar + target-of-target pill
-    showTTD = true, -- Docked Time-To-Die badge below Spec/Phase badge (only shown when certain)
-    showPoisonAlert = true, -- Docked missing/low weapon poison alert below Energy bar
-    position = {
-        point = "CENTER",
-        relPoint = "CENTER",
-        x = 0,
-        y = -165,
-    },
-    minimap = {
-        hide = false,
-        angle = 225,
-    },
-    -- Shared & Spec Rotation Settings
-    energyPoolBuffer = 15, -- Energy remaining from cap where pooling ends / near-cap warning triggers
-    sndRefresh = 2.5, -- Seconds remaining on Slice and Dice before urgent refresh
-    hfbRefresh = 5.0, -- Seconds remaining on Hunger for Blood before refresh
-    ruptureMinTTD = 12, -- Minimum target TTD (seconds) required to recommend Rupture
-    useRuptureCombat = false, -- Include Rupture in Combat rotation (uncheck for high-ArP Eviscerate)
-    exposeDuty = false, -- Maintain Expose Armor on target across specs
-    subBuilder = "HEMORRHAGE", -- "HEMORRHAGE" or "BACKSTAB" for Subtlety
-    suggestMajorCDs = false, -- Optional inclusion of major DPS CDs in priority queue
-    potionChoice = "SPEED", -- "SPEED" or "INDESTRUCTIBLE"
-    -- 12 configurable tracker slots per spec (Slots 1-6 Left / Slots 7-12 Right)
-    trackers = {
-        COMBAT = {
-            "SLICE_AND_DICE", "RUPTURE", "EXPOSE_ARMOR", "DEADLY_POISON", "TRICKS", "NONE",
-            "KILLING_SPREE", "BLADE_FLURRY", "ADRENALINE_RUSH", "TRINKET_1", "ENG_GLOVES", "POTION",
-        },
-        ASSASSINATION = {
-            "HUNGER_FOR_BLOOD", "SLICE_AND_DICE", "ENVENOM", "DEADLY_POISON", "EXPOSE_ARMOR", "TRICKS",
-            "COLD_BLOOD", "VANISH", "OVERKILL", "TRINKET_1", "ENG_GLOVES", "POTION",
-        },
-        SUBTLETY = {
-            "SLICE_AND_DICE", "RUPTURE", "HEMORRHAGE", "DEADLY_POISON", "EXPOSE_ARMOR", "TRICKS",
-            "SHADOW_DANCE", "PREPARATION", "SHADOWSTEP", "VANISH", "ENG_GLOVES", "POTION",
-        },
-    },
+-- Single-target builders/finishers break out of AoE Mode immediately.
+-- Hunger for Blood, Slice and Dice, and Envenom are intentionally excluded so weaving them
+-- during Fan of Knives spam preserves AoE Mode.
+local SINGLE_TARGET_BREAKERS = {
+    [RS.SINISTER_STRIKE.name] = true,
+    [RS.MUTILATE.name]        = true,
+    [RS.HEMORRHAGE.name]      = true,
+    [RS.BACKSTAB.name]        = true,
+    [RS.AMBUSH.name]          = true,
+    [RS.GARROTE.name]         = true,
+    [RS.EVISCERATE.name]      = true,
+    [RS.RUPTURE.name]         = true,
+    [RS.EXPOSE_ARMOR.name]    = true,
 }
 
-local function MergeDefaults(target, defaults)
-    if type(target) ~= "table" then
-        target = {}
-    end
-    for k, v in pairs(defaults) do
-        if type(v) == "table" then
-            target[k] = MergeDefaults(target[k], v)
-        elseif target[k] == nil then
-            target[k] = v
+local AOE_WEAVE_KEEPERS = {
+    [RS.HUNGER_FOR_BLOOD.name] = true,
+    [RS.SLICE_AND_DICE.name]   = true,
+    [RS.ENVENOM.name]          = true,
+}
+
+-- Talent names via 3.3.5a Spell IDs for localization safety
+local TALENT_VITALITY       = GetSpellInfo(61329) or "Vitality"
+local TALENT_IMP_SND        = GetSpellInfo(14165) or "Improved Slice and Dice"
+local TALENT_CUT_TO_CHASE   = GetSpellInfo(51664) or "Cut to the Chase"
+local TALENT_RELENTLESS     = GetSpellInfo(14179) or "Relentless Strikes"
+
+Rotation.vitalityRank = 0
+Rotation.impSndRank = 0
+Rotation.cutToChaseRank = 0
+Rotation.relentlessRank = 0
+
+Rotation.hasMutilate = false
+Rotation.hasHemorrhage = false
+Rotation.hasBackstab = false
+Rotation.hasAmbush = false
+Rotation.hasEnvenom = false
+Rotation.hasHungerForBlood = false
+Rotation.hasKillingSpree = false
+Rotation.hasBladeFlurry = false
+Rotation.hasAdrenalineRush = false
+Rotation.hasColdBlood = false
+Rotation.hasShadowDance = false
+Rotation.hasPremeditation = false
+Rotation.hasFanOfKnives = false
+
+Rotation.aoeModeUntil = 0
+Rotation.aoeSpell = nil
+
+local function KnowsSpellMeta(meta)
+    return (meta and meta.name and meta.name ~= "" and GetSpellInfo(meta.name) ~= nil) and true or false
+end
+
+local function FindTalentRank(tabIndex, talentName, activeGroup)
+    local num = GetNumTalents(tabIndex) or 0
+    for i = 1, num do
+        local name, _, _, _, rank = GetTalentInfo(tabIndex, i, false, false, activeGroup)
+        if name == talentName then
+            return tonumber(rank) or 0
         end
     end
-    return target
+    return 0
 end
 
--- Always output to General chat tab (ChatFrame1) with fallback to DEFAULT_CHAT_FRAME
-function ns:Print(msg)
-    local chat = ChatFrame1 or DEFAULT_CHAT_FRAME
-    if chat and chat.AddMessage then
-        chat:AddMessage("|cffffd100[CLC Rogue]|r " .. tostring(msg))
-    end
-end
+function Rotation:CheckTalents()
+    self.hasMutilate       = KnowsSpellMeta(RS.MUTILATE)
+    self.hasHemorrhage     = KnowsSpellMeta(RS.HEMORRHAGE)
+    self.hasBackstab       = KnowsSpellMeta(RS.BACKSTAB)
+    self.hasAmbush         = KnowsSpellMeta(RS.AMBUSH)
+    self.hasEnvenom        = KnowsSpellMeta(RS.ENVENOM)
+    self.hasHungerForBlood = KnowsSpellMeta(RS.HUNGER_FOR_BLOOD)
+    self.hasKillingSpree   = KnowsSpellMeta(RS.KILLING_SPREE)
+    self.hasBladeFlurry    = KnowsSpellMeta(RS.BLADE_FLURRY)
+    self.hasAdrenalineRush = KnowsSpellMeta(RS.ADRENALINE_RUSH)
+    self.hasColdBlood      = KnowsSpellMeta(RS.COLD_BLOOD)
+    self.hasShadowDance    = KnowsSpellMeta(RS.SHADOW_DANCE)
+    self.hasPremeditation  = KnowsSpellMeta(RS.PREMEDITATION)
+    self.hasFanOfKnives    = KnowsSpellMeta(RS.FAN_OF_KNIVES)
 
-function ns:AnnounceLoaded()
-    local specName = ns.spec or "ROGUE"
-    ns:Print("v" .. ns.version .. " loaded (Spec: |cffffffff" .. specName .. "|r).")
-    ns:Print("  |cffffff00Commands (/clcrog or /clcr):|r |cfffffffftest|r (preview), |cfffffffflock|r/|cffffffffunlock|r, |cffffffffscale|r <0.5-2.0>, |cffffffffvis|r <always|combat|target>, |cffffffffspec|r, |cffffffffreset|r.")
-end
-
-function ns:InitDB()
-    CLCROGDB = MergeDefaults(CLCROGDB, ns.defaults)
-    ns.db = CLCROGDB
-    if not ns.FONT_MAP[ns.db.font] then
-        ns.db.font = "FrizQuadrata"
-    end
-end
-
--- Auto-detect active Rogue spec via active Dual Spec talent group + spellbook failsafe
-function ns:DetectSpec(silent)
     local activeGroup = (GetActiveTalentGroup and GetActiveTalentGroup(false, false)) or 1
-    local _, _, assaPts = GetTalentTabInfo(1, false, false, activeGroup)
-    local _, _, combPts = GetTalentTabInfo(2, false, false, activeGroup)
-    local _, _, subtPts = GetTalentTabInfo(3, false, false, activeGroup)
-
-    assaPts = tonumber(assaPts) or 0
-    combPts = tonumber(combPts) or 0
-    subtPts = tonumber(subtPts) or 0
-
-    local totalPts = assaPts + combPts + subtPts
-    local detected = ns.spec or "COMBAT"
-    local source = "TALENTS"
-
-    if totalPts > 0 then
-        if combPts >= assaPts and combPts >= subtPts then
-            detected = "COMBAT"
-        elseif assaPts >= combPts and assaPts >= subtPts then
-            detected = "ASSASSINATION"
-        else
-            detected = "SUBTLETY"
-        end
-    else
-        -- Talent cache not populated yet: fall back to mutually exclusive spec spells
-        source = "SPELLBOOK"
-        if PlayerKnowsSpell(13877) or PlayerKnowsSpell(51690) then
-            -- Blade Flurry / Killing Spree
-            detected = "COMBAT"
-        elseif PlayerKnowsSpell(1329) or PlayerKnowsSpell(51662) then
-            -- Mutilate / Hunger for Blood
-            detected = "ASSASSINATION"
-        elseif PlayerKnowsSpell(36554) or PlayerKnowsSpell(51713) then
-            -- Shadowstep / Shadow Dance
-            detected = "SUBTLETY"
-        else
-            source = "FALLBACK"
-        end
-    end
-
-    local changed = (ns.spec ~= detected)
-    ns.spec = detected
-    ns.specSource = source
-    ns.activeTalentGroup = activeGroup
-    ns.talentPoints = { assaPts, combPts, subtPts }
-
-    if changed and not silent then
-        ns:Print("Active spec detected: |cffffffff" .. detected .. "|r (Group " .. activeGroup .. ": " .. assaPts .. "/" .. combPts .. "/" .. subtPts .. ")")
-    end
-
-    if ns.Rotation and ns.Rotation.CheckTalents then
-        ns.Rotation:CheckTalents()
-    end
-    if ns.UI and ns.UI.OnSpecChanged then
-        ns.UI:OnSpecChanged(detected)
-    end
-    if not ns.testMode then
-        if ns.Trackers and ns.Trackers.Update then
-            ns.Trackers:Update()
-        end
-        if ns.Rotation and ns.Rotation.Update then
-            ns.Rotation:Update()
-        end
-        if ns.UI then
-            ns.UI:UpdatePoisonAlert()
-            ns.UI:UpdateTTD()
-        end
-    end
-
-    return detected
+    self.cutToChaseRank = FindTalentRank(1, TALENT_CUT_TO_CHASE, activeGroup)
+    self.impSndRank     = FindTalentRank(2, TALENT_IMP_SND, activeGroup)
+    self.vitalityRank   = FindTalentRank(2, TALENT_VITALITY, activeGroup)
+    self.relentlessRank = FindTalentRank(3, TALENT_RELENTLESS, activeGroup)
 end
 
--- Slash Commands
-SLASH_CLCROG1 = "/clcrog"
-SLASH_CLCROG2 = "/clcr"
-SlashCmdList["CLCROG"] = function(input)
-    if not ns.isRogue then
-        ns:Print("This addon only activates on Rogue characters.")
+function Rotation:GetEnergyCost(spell)
+    if not spell or not spell.name or spell.name == "" then
+        return 0
+    end
+    local _, _, _, cost = GetSpellInfo(spell.name)
+    return cost or 0
+end
+
+-- Estimate current passive Energy/sec regeneration in 3.3.5a
+function Rotation:GetEnergyRegen(sim)
+    local mult = 1.0
+    if self.vitalityRank == 1 then
+        mult = mult * 1.08
+    elseif self.vitalityRank == 2 then
+        mult = mult * 1.16
+    elseif self.vitalityRank >= 3 then
+        mult = mult * 1.25
+    end
+
+    if sim.overkillRem > 0.1 then
+        mult = mult * 1.30
+    end
+    if sim.adrenalineRushRem > 0.1 then
+        mult = mult * 2.00
+    end
+
+    return 10.0 * mult
+end
+
+-- Slice and Dice duration in 3.3.5a (base 6 + 3*CP, scaled by Improved Slice and Dice)
+function Rotation:GetSnDDuration(cp)
+    cp = max(1, min(5, cp or 1))
+    local base = 6 + (3 * cp)
+    local mult = 1.0 + (0.25 * (self.impSndRank or 0))
+    return base * mult
+end
+
+-- Check whether target's remaining TTD supports a DoT/debuff of minSec duration
+function Rotation:HasSufficientTTD(sim, minSec)
+    if sim.targetTTD == nil then
+        return true
+    end
+    local projected = sim.targetTTD - (sim.timeOffset or 0)
+    return projected >= minSec
+end
+
+-- Check whether AoE Mode is currently active (Fan of Knives)
+function Rotation:IsAoEModeActive(now)
+    now = now or GetTime()
+    local st = ns.state
+    if self.aoeModeUntil and self.aoeModeUntil > now and self.aoeSpell then
+        st.aoeMode = true
+        st.aoeSpell = self.aoeSpell
+        return true
+    end
+    self.aoeModeUntil = 0
+    self.aoeSpell = nil
+    st.aoeMode = false
+    st.aoeSpell = nil
+    return false
+end
+
+-- Evaluate critical buff upkeep while Fan of Knives AoE Mode is active
+function Rotation:PickAoENext(sim, spec)
+    local sndCut = ns.db.sndRefresh or 2.5
+    local hfbCut = ns.db.hfbRefresh or 5.0
+
+    -- 1. Assassination: keep Hunger for Blood rolling during AoE if target has a bleed
+    if spec == "ASSASSINATION" and self.hasHungerForBlood and sim.hfbRem <= hfbCut and sim.targetHasBleed then
+        local flash = (sim.hfbRem <= 2.0) and "URGENT" or "READY"
+        return RS.HUNGER_FOR_BLOOD, flash, "aoe_hfb", false
+    end
+
+    -- 2. Keep Slice and Dice up when combo points are available
+    if sim.cp >= 1 and (sim.sndRem <= 0.1 or sim.sndRem < sndCut) then
+        return RS.SLICE_AND_DICE, "URGENT", "aoe_snd", false
+    end
+
+    -- 3. Assassination: weave 4-5 CP Envenom during FoK to keep Envenom's +15% poison proc buff up
+    if spec == "ASSASSINATION" and self.hasEnvenom and sim.cp >= 4 and sim.dpStacks > 0 and sim.envenomRem <= 1.0 then
+        return RS.ENVENOM, "PROC", "aoe_envenom_buff", false
+    end
+
+    -- Calm Fan of Knives standby (no flash)
+    return self.aoeSpell or RS.FAN_OF_KNIVES, "NONE", "aoe_standby", false
+end
+
+function Rotation:AdvanceSim(sim, dt)
+    if not dt or dt <= 0 then return end
+    sim.timeOffset = sim.timeOffset + dt
+
+    local regen = self:GetEnergyRegen(sim)
+    sim.energy = min(sim.energyMax, sim.energy + (regen * dt))
+
+    sim.sndRem             = DecTimer(sim.sndRem, dt)
+    sim.hfbRem             = DecTimer(sim.hfbRem, dt)
+    sim.envenomRem         = DecTimer(sim.envenomRem, dt)
+    sim.overkillRem        = DecTimer(sim.overkillRem, dt)
+    sim.coldBloodRem       = DecTimer(sim.coldBloodRem, dt)
+    sim.rupRem             = DecTimer(sim.rupRem, dt)
+    sim.eaRem              = DecTimer(sim.eaRem, dt)
+    sim.hemoRem            = DecTimer(sim.hemoRem, dt)
+    sim.dpRem              = DecTimer(sim.dpRem, dt)
+    sim.killingSpreeRem    = DecTimer(sim.killingSpreeRem, dt)
+    sim.bladeFlurryRem     = DecTimer(sim.bladeFlurryRem, dt)
+    sim.adrenalineRushRem  = DecTimer(sim.adrenalineRushRem, dt)
+    sim.shadowDanceRem     = DecTimer(sim.shadowDanceRem, dt)
+
+    sim.killingSpreeCD     = DecTimer(sim.killingSpreeCD, dt)
+    sim.bladeFlurryCD      = DecTimer(sim.bladeFlurryCD, dt)
+    sim.adrenalineRushCD   = DecTimer(sim.adrenalineRushCD, dt)
+    sim.coldBloodCD        = DecTimer(sim.coldBloodCD, dt)
+    sim.shadowDanceCD      = DecTimer(sim.shadowDanceCD, dt)
+    sim.premedCD           = DecTimer(sim.premedCD, dt)
+
+    if sim.dpRem <= 0 then sim.dpStacks = 0 end
+end
+
+function Rotation:ApplySpellOutcome(sim, spell, spec, isPool)
+    if not spell then return end
+
+    -- Off-GCD abilities: update state immediately without consuming a 1.0s GCD
+    if spell.isOffGCD then
+        if spell == RS.COLD_BLOOD then
+            sim.coldBloodCD = 180
+            sim.coldBloodRem = 30
+        elseif spell == RS.SHADOW_DANCE then
+            sim.shadowDanceCD = 60
+            sim.shadowDanceRem = 6
+        elseif spell == RS.PREMEDITATION then
+            sim.premedCD = 20
+            sim.cp = min(5, sim.cp + 2)
+        end
         return
     end
 
-    local cmd, arg = strsplit(" ", strtrim(input or ""), 2)
-    cmd = strlower(cmd or "")
-    arg = arg and strtrim(arg) or nil
+    local regen = self:GetEnergyRegen(sim)
 
-    if cmd == "config" or cmd == "options" or cmd == "opt" or cmd == "gui" or cmd == "menu" then
-        if ns.Options and ns.Options.Show then
-            local tabMap = {
-                general = "GENERAL",
-                combat = "COMBAT",
-                comb = "COMBAT",
-                assassination = "ASSASSINATION",
-                assa = "ASSASSINATION",
-                muti = "ASSASSINATION",
-                subtlety = "SUBTLETY",
-                sub = "SUBTLETY",
-            }
-            local targetTab = arg and tabMap[strlower(arg)] or nil
-            ns.Options:Show(targetTab)
-        else
-            ns:Print("Configuration GUI will be enabled in Phase 4. Available now: /clcrog test, lock, unlock, scale, vis, reset.")
+    -- If pooling Envenom in Assassination, advance to when pooling resolves so slots 2 & 3 project cleanly
+    if isPool and spell == RS.ENVENOM then
+        local poolBuffer = ns.db.energyPoolBuffer or 15
+        local capTarget = max(0, sim.energyMax - poolBuffer)
+        local timeToCap = (sim.energy < capTarget and regen > 0) and ((capTarget - sim.energy) / regen) or 0
+        local timeToEnvFade = (sim.envenomRem > 1.0) and (sim.envenomRem - 0.9) or 0
+        local timeToSndLow = (sim.sndRem > 4.0) and (sim.sndRem - 3.9) or 0
+        local waitPool = min(timeToCap, timeToEnvFade)
+        if timeToSndLow < waitPool then
+            waitPool = timeToSndLow
         end
-    elseif cmd == "minimap" or cmd == "mm" then
-        ns.db.minimap.hide = not ns.db.minimap.hide
-        if ns.Options and ns.Options.UpdateMinimapVisibility then
-            ns.Options:UpdateMinimapVisibility()
+        if waitPool > 0.05 then
+            self:AdvanceSim(sim, waitPool)
         end
-        if ns.Options and ns.Options.RefreshActiveTab then
-            ns.Options:RefreshActiveTab()
+    end
+
+    -- Wait for sufficient energy to cast the ability
+    local cost = self:GetEnergyCost(spell)
+    if sim.energy < cost and regen > 0 then
+        local waitForEnergy = (cost - sim.energy) / regen
+        self:AdvanceSim(sim, waitForEnergy)
+    end
+
+    sim.energy = max(0, sim.energy - cost)
+
+    local spentCP = sim.cp
+
+    -- Apply spell effects before advancing the 1.0s GCD
+    if spell.isFinisher then
+        -- Relentless Strikes energy refund (expected value at 5 CP = 25 energy at 5/5)
+        if self.relentlessRank > 0 and spentCP > 0 then
+            local chance = (spentCP / 5) * (self.relentlessRank / 5)
+            sim.energy = min(sim.energyMax, sim.energy + (25 * chance))
         end
-        ns:Print("Minimap button " .. (ns.db.minimap.hide and "|cffff5555HIDDEN|r" or "|cff00ff00SHOWN|r") .. ".")
-    elseif cmd == "lock" then
-        ns.db.locked = true
-        ns.UI:SetLocked(true)
-        if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-        ns:Print("Frame locked (click-through enabled).")
-    elseif cmd == "unlock" then
-        ns.db.locked = false
-        ns.UI:SetLocked(false)
-        if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-        ns:Print("Frame unlocked. Drag anywhere on the bar to move it.")
-    elseif cmd == "test" then
-        ns.testMode = not ns.testMode
-        ns.UI:SetTestMode(ns.testMode)
-        if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-        ns:Print("Test mode " .. (ns.testMode and "|cff00ff00ENABLED|r" or "|cffff5555DISABLED|r") .. ".")
-    elseif cmd == "scale" then
-        local num = tonumber(arg)
-        if num and num >= 0.5 and num <= 2.0 then
-            ns.db.scale = num
-            ns.UI:ApplyScale()
-            if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-            ns:Print("Scale set to " .. num .. ".")
-        else
-            ns:Print("Usage: /clcrog scale <0.5 - 2.0> (current: " .. ns.db.scale .. ")")
-        end
-    elseif cmd == "vis" or cmd == "visibility" then
-        local mode = arg and strupper(arg) or ""
-        if mode == "ALWAYS" or mode == "COMBAT" or mode == "TARGET" then
-            ns.db.visibility = mode
-            ns.UI:UpdateVisibility()
-            if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-            ns:Print("Visibility set to: " .. mode)
-        else
-            ns:Print("Usage: /clcrog vis <always|combat|target> (current: " .. ns.db.visibility .. ")")
-        end
-    elseif cmd == "reset" then
-        ns.db.scale = 1.0
-        ns.db.position = { point = "CENTER", relPoint = "CENTER", x = 0, y = -165 }
-        ns.UI:ApplyScale()
-        ns.UI:ResetPosition()
-        if ns.Options and ns.Options.RefreshActiveTab then ns.Options:RefreshActiveTab() end
-        ns:Print("Position and scale reset to default.")
-    elseif cmd == "spec" then
-        local s = ns:DetectSpec(true)
-        local pts = ns.talentPoints or { 0, 0, 0 }
-        local grp = ns.activeTalentGroup or 1
-        ns:Print("Detected spec: |cffffffff" .. s .. "|r (Group " .. grp .. ": " .. pts[1] .. "/" .. pts[2] .. "/" .. pts[3] .. ", via " .. (ns.specSource or "?") .. ")")
-    elseif cmd == "debug" then
-        if ns.Trackers and ns.Trackers.RefreshState then ns.Trackers:RefreshState() end
-        local st = ns.state or {}
-        local ttdStr = st.targetTTD and string.format("%.1fs", st.targetTTD) or "uncertain"
-        local cp = GetComboPoints("player", "target") or 0
-        local energy = UnitPower("player", 3) or 0
-        local maxEnergy = UnitPowerMax("player", 3) or 100
-        ns:Print("--- Debug Snapshot ---")
-        ns:Print(string.format("Spec: %s | Combat: %s | Energy: %d/%d | CP: %d | AoE: %s",
-            tostring(ns.spec), tostring(st.inCombat), energy, maxEnergy, cp, tostring(st.aoeMode)))
-        ns:Print(string.format("Target: HP=%.1f%% | Boss=%s | TTD=%s | Lust=%.1fs",
-            st.targetHP or 0, tostring(st.isBoss), ttdStr, st.lustRemaining or 0))
-        if ns.Rotation and ns.Rotation.lastQueue then
-            for i = 1, 3 do
-                local q = ns.Rotation.lastQueue[i]
-                if q then
-                    ns:Print(string.format("Queue[%d]: %s (%s) -> reason: %s", i, q.name, q.tag, q.reason))
-                end
+
+        if spell == RS.SLICE_AND_DICE then
+            sim.sndRem = self:GetSnDDuration(spentCP)
+        elseif spell == RS.RUPTURE then
+            sim.rupRem = 6 + (2 * spentCP)
+            sim.targetHasBleed = true
+        elseif spell == RS.EXPOSE_ARMOR then
+            sim.eaRem = 6 * spentCP
+        elseif spell == RS.ENVENOM then
+            sim.envenomRem = 1 + spentCP
+            sim.coldBloodRem = 0
+            if self.cutToChaseRank > 0 and sim.sndRem > 0.1 then
+                sim.sndRem = self:GetSnDDuration(5)
+            end
+        elseif spell == RS.EVISCERATE then
+            sim.coldBloodRem = 0
+            if self.cutToChaseRank > 0 and sim.sndRem > 0.1 then
+                sim.sndRem = self:GetSnDDuration(5)
             end
         end
-    else
-        ns:Print("Commands (v" .. ns.version .. "):")
-        ns:Print("  |cffffff00/clcrog config|r - Open configuration window (Phase 4)")
-        ns:Print("  |cffffff00/clcrog test|r - Toggle test preview (icons, CP, timers, cast bar, flashing)")
-        ns:Print("  |cffffff00/clcrog lock|r / |cffffff00unlock|r - Lock or unlock HUD dragging")
-        ns:Print("  |cffffff00/clcrog scale <0.5-2.0>|r - Resize the HUD frame")
-        ns:Print("  |cffffff00/clcrog vis <always|combat|target>|r - Set visibility rule")
-        ns:Print("  |cffffff00/clcrog spec|r / |cffffff00debug|r / |cffffff00reset|r - Diagnostics & reset")
+
+        sim.cp = 0
+
+    elseif spell == RS.HUNGER_FOR_BLOOD then
+        sim.hfbRem = 60
+
+    elseif spell == RS.KILLING_SPREE then
+        sim.killingSpreeCD = 120
+        sim.killingSpreeRem = KILLING_SPREE_DURATION
+
+    elseif spell == RS.BLADE_FLURRY then
+        sim.bladeFlurryCD = 120
+        sim.bladeFlurryRem = 15
+
+    elseif spell == RS.ADRENALINE_RUSH then
+        sim.adrenalineRushCD = 180
+        sim.adrenalineRushRem = 15
+
+    elseif spell == RS.GARROTE then
+        sim.targetHasBleed = true
+        if sim.shadowDanceRem <= 0.1 then
+            sim.isStealthed = false
+        end
+        sim.cp = min(5, sim.cp + 1)
+
+    elseif spell == RS.AMBUSH then
+        if sim.shadowDanceRem <= 0.1 then
+            sim.isStealthed = false
+        end
+        sim.cp = min(5, sim.cp + 2)
+
+    elseif spell == RS.HEMORRHAGE then
+        sim.hemoRem = 15
+        sim.cp = min(5, sim.cp + 1)
+
+    elseif spell.cpDelta and spell.cpDelta > 0 then
+        sim.cp = min(5, sim.cp + spell.cpDelta)
+    end
+
+    -- Advance by 1.0s Rogue GCD (or 2.0s for Killing Spree's 5 strikes at 0.0..2.0s)
+    local step = (spell == RS.KILLING_SPREE) and KILLING_SPREE_DURATION or ROGUE_GCD
+    self:AdvanceSim(sim, step)
+end
+
+function Rotation:BuildSimState(spec)
+    local st = ns.state
+    local S = ns.Spells
+    local sim = simState
+
+    sim.timeOffset = 0
+    sim.inCombat = st.inCombat
+    sim.targetHP = st.targetHP
+    sim.targetTTD = st.targetTTD
+    sim.isBoss = st.isBoss
+    sim.isEncounterAdd = st.isEncounterAdd
+    sim.isStealthed = st.isStealthed
+    sim.cp = st.cp
+    sim.energy = st.energy
+    sim.energyMax = st.energyMax
+    sim.targetHasBleed = st.targetHasBleed
+    sim.dpStacks = st.deadlyPoisonStacks
+    sim.dpRem = st.deadlyPoisonRem
+
+    -- Player Buffs
+    sim.sndRem = MyBuffRem(st, S.SLICE_AND_DICE)
+    sim.hfbRem = MyBuffRem(st, S.HUNGER_FOR_BLOOD)
+    sim.envenomRem = MyBuffRem(st, S.ENVENOM)
+    sim.overkillRem = MyBuffRem(st, S.OVERKILL)
+    sim.coldBloodRem = st.playerBuffs[S.COLD_BLOOD.name] and 30 or 0
+    sim.killingSpreeRem = MyBuffRem(st, S.KILLING_SPREE)
+    sim.bladeFlurryRem = MyBuffRem(st, S.BLADE_FLURRY)
+    sim.adrenalineRushRem = MyBuffRem(st, S.ADRENALINE_RUSH)
+    sim.shadowDanceRem = MyBuffRem(st, S.SHADOW_DANCE)
+
+    -- Target Debuffs
+    sim.rupRem = MyDebuffRem(st, S.RUPTURE)
+    sim.eaRem = AnyDebuffRem(st, S.EXPOSE_ARMOR)
+    sim.hemoRem = AnyDebuffRem(st, S.HEMORRHAGE)
+
+    -- Cooldowns
+    sim.killingSpreeCD = ActiveCD(S.KILLING_SPREE)
+    sim.bladeFlurryCD = ActiveCD(S.BLADE_FLURRY)
+    sim.adrenalineRushCD = ActiveCD(S.ADRENALINE_RUSH)
+    sim.coldBloodCD = ActiveCD(S.COLD_BLOOD)
+    sim.shadowDanceCD = ActiveCD(S.SHADOW_DANCE)
+    sim.premedCD = ActiveCD(S.PREMEDITATION)
+
+    -- Project forward past remaining active 1.0s GCD so Slot 1 shows what to press next
+    if st.gcdRemaining and st.gcdRemaining > 0.05 then
+        self:AdvanceSim(sim, st.gcdRemaining)
+    end
+
+    return sim
+end
+
+function Rotation:ResolvePrimaryFlash(suggestedFlash, tintState)
+    if suggestedFlash == "NONE" then
+        return nil
+    end
+    if tintState == "OOR" or tintState == "POOL" or tintState == "LOW_ENERGY" then
+        return nil
+    end
+
+    local st = ns.state
+    if not st.inCombat and not st.hasHostileTarget then
+        return nil
+    end
+
+    if suggestedFlash == "URGENT" or suggestedFlash == "PROC" then
+        return suggestedFlash
+    end
+
+    if st.inCombat then
+        return suggestedFlash or "READY"
+    end
+
+    return suggestedFlash
+end
+
+function Rotation:ResolvePrimaryTint(spell, isPool)
+    if not spell then return nil end
+
+    if spell.isTargeted and ns.state.hasHostileTarget then
+        if IsSpellInRange(spell.name, "target") == 0 then
+            return "OOR"
+        end
+    end
+
+    if isPool then
+        return "POOL"
+    end
+
+    local cost = self:GetEnergyCost(spell)
+    if cost > 0 and (ns.state.energy or 0) < cost then
+        return "LOW_ENERGY"
+    end
+
+    return nil
+end
+
+function Rotation:Update()
+    if ns.testMode or not ns.UI or not ns.UI.frame or not ns.UI.frame:IsShown() then
+        return
+    end
+
+    local st = ns.state
+    local spec = ns.spec or "COMBAT"
+    local aoeActive = self:IsAoEModeActive(st.now)
+
+    -- Out of combat with no hostile target: keep priority queue clean
+    if not st.hasHostileTarget then
+        for i = 1, 3 do
+            ns.UI:SetPrioritySlot(i, nil)
+            self.lastQueue[i] = nil
+        end
+        return
+    end
+
+    local engine = self.engines[spec]
+    if not engine or not engine.PickNext then
+        return
+    end
+
+    local sim = self:BuildSimState(spec)
+    local aoeStandbyShown = false
+
+    for slot = 1, 3 do
+        if aoeStandbyShown then
+            ns.UI:SetPrioritySlot(slot, nil)
+            self.lastQueue[slot] = nil
+        else
+            local spell, flashHint, reason, isPool
+
+            if aoeActive then
+                spell, flashHint, reason, isPool = self:PickAoENext(sim, spec)
+                if reason == "aoe_standby" then
+                    aoeStandbyShown = true
+                end
+            else
+                spell, flashHint, reason, isPool = engine:PickNext(sim, slot)
+            end
+
+            if spell then
+                local _, cdStart, cdDur = ns.Trackers:GetSpellCD(spell.name)
+                local tintState = nil
+                local flashMode = nil
+
+                if slot == 1 then
+                    tintState = self:ResolvePrimaryTint(spell, isPool)
+                    flashMode = self:ResolvePrimaryFlash(flashHint, tintState)
+                elseif slot == 2 and (flashHint == "URGENT" or flashHint == "PROC") then
+                    flashMode = flashHint
+                end
+
+                ns.UI:SetPrioritySlot(slot, spell.icon, flashMode, cdStart, cdDur, spell.tag, tintState)
+
+                local q = queuePool[slot]
+                q.tag = spell.tag
+                q.name = spell.name
+                q.reason = reason or "rotation"
+                self.lastQueue[slot] = q
+
+                if not aoeStandbyShown then
+                    self:ApplySpellOutcome(sim, spell, spec, isPool)
+                end
+            else
+                ns.UI:SetPrioritySlot(slot, nil)
+                self.lastQueue[slot] = nil
+            end
+        end
     end
 end
 
--- Event & Update Driver
-local driver = CreateFrame("Frame", "CLC_ROG_Driver")
-driver:RegisterEvent("ADDON_LOADED")
+function Rotation:HandlePlayerCastSignal(spellName)
+    if not spellName or spellName == "" then return end
+    local now = GetTime()
 
-local logicElapsed = 0
-local LOGIC_INTERVAL = 0.06 -- ~16.6 Hz updates for crisp Energy/CP/tracker responsiveness
-local pendingSpecCheck = nil
-local pendingAnnounce = nil
-local hasAnnounced = false
+    local aoeMeta = AOE_TRIGGERS[spellName]
+    if aoeMeta then
+        self.aoeSpell = aoeMeta
+        self.aoeModeUntil = now + AOE_GRACE_SECONDS
+        return
+    end
 
-driver:SetScript("OnEvent", function(self, event, arg1)
-    if event == "ADDON_LOADED" then
-        if arg1 ~= addonName then return end
-        self:UnregisterEvent("ADDON_LOADED")
-
-        -- Hard Rogue-only guard: stay completely dormant on all other classes
-        if not ns.isRogue then
+    if self.aoeModeUntil and self.aoeModeUntil > now then
+        if AOE_WEAVE_KEEPERS[spellName] then
+            -- Refresh AoE grace window when weaving HfB / SnD / Envenom during Fan of Knives spam
+            self.aoeModeUntil = now + AOE_GRACE_SECONDS
             return
         end
-
-        ns:InitDB()
-        ns.UI:Initialize()
-
-        self:RegisterEvent("PLAYER_ENTERING_WORLD")
-        self:RegisterEvent("PLAYER_TALENT_UPDATE")
-        self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
-        self:RegisterEvent("CHARACTER_POINTS_CHANGED")
-        self:RegisterEvent("SPELLS_CHANGED")
-        self:RegisterEvent("PLAYER_REGEN_DISABLED")
-        self:RegisterEvent("PLAYER_REGEN_ENABLED")
-        self:RegisterEvent("PLAYER_TARGET_CHANGED")
-        self:RegisterEvent("UNIT_COMBO_POINTS")
-        self:RegisterEvent("UNIT_ENERGY")
-        self:RegisterEvent("UNIT_MAXENERGY")
-        self:RegisterEvent("UNIT_DISPLAYPOWER")
-        self:RegisterEvent("UNIT_HEALTH")
-        self:RegisterEvent("UNIT_MAXHEALTH")
-        self:RegisterEvent("UNIT_INVENTORY_CHANGED")
-        self:RegisterEvent("UNIT_TARGET")
-        self:RegisterEvent("UNIT_SPELLCAST_START")
-        self:RegisterEvent("UNIT_SPELLCAST_STOP")
-        self:RegisterEvent("UNIT_SPELLCAST_FAILED")
-        self:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
-        self:RegisterEvent("UNIT_SPELLCAST_DELAYED")
-        self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")
-        self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
-        self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_UPDATE")
-        self:RegisterEvent("UNIT_SPELLCAST_INTERRUPTIBLE")
-        self:RegisterEvent("UNIT_SPELLCAST_NOT_INTERRUPTIBLE")
-
-        self:SetScript("OnUpdate", function(_, elapsed)
-            -- Delayed post-login spec sync once server finishes sending talent data
-            if pendingSpecCheck then
-                pendingSpecCheck = pendingSpecCheck - elapsed
-                if pendingSpecCheck <= 0 then
-                    pendingSpecCheck = nil
-                    ns:DetectSpec(true)
-                end
-            end
-
-            -- Delayed General-tab load announcement (fires once after entering world & other addons settle)
-            if pendingAnnounce then
-                pendingAnnounce = pendingAnnounce - elapsed
-                if pendingAnnounce <= 0 then
-                    pendingAnnounce = nil
-                    hasAnnounced = true
-                    ns:DetectSpec(true)
-                    ns:AnnounceLoaded()
-                end
-            end
-
-            -- Smooth flash animations + Target Cast Bar + 1.0s GCD bar every frame
-            if ns.UI and ns.UI.frame and ns.UI.frame:IsShown() then
-                ns.UI:TickFlash(elapsed)
-                ns.UI:TickTargetCastBar(elapsed)
-                ns.UI:UpdateGCD()
-            end
-
-            logicElapsed = logicElapsed + elapsed
-            if logicElapsed < LOGIC_INTERVAL then return end
-            logicElapsed = 0
-
-            if ns.testMode then return end
-
-            -- Hooks for Trackers, Rotation, and HUD state widgets
-            if ns.Trackers and ns.Trackers.Update then
-                ns.Trackers:Update()
-            end
-            if ns.Rotation and ns.Rotation.Update then
-                ns.Rotation:Update()
-            end
-            if ns.UI then
-                ns.UI:UpdateComboPoints()
-                ns.UI:UpdateEnergy()
-                ns.UI:UpdateExecute()
-                ns.UI:UpdateTTD()
-                ns.UI:UpdatePoisonAlert()
-            end
-        end)
-
-    elseif event == "PLAYER_ENTERING_WORLD" then
-        ns.inCombat = InCombatLockdown() and true or false
-        ns:DetectSpec(true)
-        pendingSpecCheck = 1.5
-        if not hasAnnounced then
-            pendingAnnounce = 3.0
+        if SINGLE_TARGET_BREAKERS[spellName] then
+            -- Any single-target builder/finisher breaks out of AoE Mode immediately
+            self.aoeModeUntil = 0
+            self.aoeSpell = nil
         end
-        ns.UI:UpdateComboPoints()
-        ns.UI:UpdateEnergy()
-        ns.UI:UpdateExecute()
-        ns.UI:UpdateTTD()
-        ns.UI:UpdatePoisonAlert()
-        ns.UI:UpdateTargetCastBar()
-        ns.UI:UpdateVisibility()
+    end
+end
 
-    elseif event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" or event == "CHARACTER_POINTS_CHANGED" or event == "SPELLS_CHANGED" then
-        ns:DetectSpec(event == "SPELLS_CHANGED")
-        ns.UI:UpdateExecute()
-        ns.UI:UpdatePoisonAlert()
+local rFrame = CreateFrame("Frame", "CLC_ROG_RotationEvents")
+rFrame:Hide()
+rFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+rFrame:RegisterEvent("PLAYER_TALENT_UPDATE")
+rFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+rFrame:RegisterEvent("SPELLS_CHANGED")
+rFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+rFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+rFrame:RegisterEvent("UNIT_AURA")
+rFrame:RegisterEvent("UNIT_COMBO_POINTS")
+rFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
-    elseif event == "PLAYER_REGEN_DISABLED" then
-        ns.inCombat = true
-        ns.UI:UpdateVisibility()
-        ns.UI:UpdatePoisonAlert()
+-- Coalesce bursty combat/aura events (including 25-man target UNIT_AURA) into a single next-frame refresh
+local function MarkDirty()
+    if not ns.testMode then
+        rFrame:Show()
+    end
+end
+
+rFrame:SetScript("OnUpdate", function(self)
+    self:Hide()
+    if ns.testMode then return end
+    if ns.Trackers and ns.Trackers.Update then
+        ns.Trackers:Update()
+    end
+    Rotation:Update()
+end)
+
+rFrame:SetScript("OnEvent", function(_, event, unit, spellName)
+    if event == "PLAYER_ENTERING_WORLD"
+        or event == "PLAYER_TALENT_UPDATE"
+        or event == "ACTIVE_TALENT_GROUP_CHANGED"
+        or event == "SPELLS_CHANGED" then
+        Rotation:CheckTalents()
+        MarkDirty()
 
     elseif event == "PLAYER_REGEN_ENABLED" then
-        ns.inCombat = false
-        ns.UI:UpdateExecute()
-        ns.UI:UpdateTTD()
-        ns.UI:UpdatePoisonAlert()
-        ns.UI:UpdateVisibility()
+        Rotation.aoeModeUntil = 0
+        Rotation.aoeSpell = nil
+        ns.state.aoeMode = false
+        ns.state.aoeSpell = nil
+        MarkDirty()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
-        ns.UI:UpdateComboPoints()
-        ns.UI:UpdateExecute()
-        ns.UI:UpdateTTD()
-        ns.UI:UpdateTargetCastBar()
-        ns.UI:UpdateVisibility()
+        MarkDirty()
+
+    elseif event == "UNIT_AURA" then
+        if unit == "player" or unit == "target" then
+            MarkDirty()
+        end
 
     elseif event == "UNIT_COMBO_POINTS" then
-        if arg1 == "player" or arg1 == "vehicle" then
-            ns.UI:UpdateComboPoints()
+        if unit == "player" or unit == "vehicle" then
+            MarkDirty()
         end
 
-    elseif event == "UNIT_ENERGY" or event == "UNIT_MAXENERGY" or event == "UNIT_DISPLAYPOWER" then
-        if arg1 == "player" then
-            ns.UI:UpdateEnergy()
-        end
-
-    elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
-        if arg1 == "target" then
-            ns.UI:UpdateExecute()
-        end
-
-    elseif event == "UNIT_INVENTORY_CHANGED" then
-        if arg1 == "player" then
-            ns.UI:UpdatePoisonAlert()
-        end
-
-    elseif event == "UNIT_TARGET" then
-        if arg1 == "target" then
-            ns.UI:UpdateTargetCastTarget()
-        end
-
-    elseif event == "UNIT_SPELLCAST_START"
-        or event == "UNIT_SPELLCAST_STOP"
-        or event == "UNIT_SPELLCAST_FAILED"
-        or event == "UNIT_SPELLCAST_INTERRUPTED"
-        or event == "UNIT_SPELLCAST_DELAYED"
-        or event == "UNIT_SPELLCAST_CHANNEL_START"
-        or event == "UNIT_SPELLCAST_CHANNEL_STOP"
-        or event == "UNIT_SPELLCAST_CHANNEL_UPDATE"
-        or event == "UNIT_SPELLCAST_INTERRUPTIBLE"
-        or event == "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" then
-        if arg1 == "target" then
-            ns.UI:UpdateTargetCastBar()
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if unit == "player" then
+            Rotation:HandlePlayerCastSignal(spellName)
+            MarkDirty()
         end
     end
 end)
