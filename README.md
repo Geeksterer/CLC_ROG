@@ -2,7 +2,7 @@
 
 A lightweight, self-contained PvE Rogue combat HUD for **World of Warcraft 3.3.5a (Wrath of the Lich King)** by **Copper**.
 
-Rebuilt in **v1.1.0** on the modular `CLC_LOCK` architecture with zero external library dependencies—and refined in **v1.1.1** with zero-GC raid pooling, immediate target aura reactivity, and multi-locale poison tracking—**CLC Rogue** combines a **3-slot predictive priority queue**, a **prominent Combo Points display**, a **12-slot per-spec tracker**, **Fan of Knives AoE Mode**, **Boss/TTD detection**, **Missing Poison alerts**, and a **Target Cast Bar with Target-of-Target alerts** into one clean, raid-ready HUD for **Combat**, **Assassination**, and **Subtlety** Rogues.
+Rebuilt in **v1.1.1** on the modular `CLC_LOCK` architecture with zero external library dependencies—and refined in **v1.1.1** with zero-GC raid pooling, immediate target aura reactivity, and multi-locale poison tracking—**CLC Rogue** combines a **3-slot predictive priority queue**, a **prominent Combo Points display**, a **12-slot per-spec tracker**, **Fan of Knives AoE Mode**, **Boss/TTD detection**, **Missing Poison alerts**, and a **Target Cast Bar with Target-of-Target alerts** into one clean, raid-ready HUD for **Combat**, **Assassination**, and **Subtlety** Rogues.
 
 ---
 
