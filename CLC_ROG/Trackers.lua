@@ -38,6 +38,18 @@ local InCombatLockdown = InCombatLockdown
 local tonumber = tonumber
 local strlower = string.lower
 local strfind = string.find
+local strsub = string.sub
+local wipe = wipe
+
+local function WipeTable(t)
+    if wipe then
+        wipe(t)
+        return
+    end
+    for k in pairs(t) do
+        t[k] = nil
+    end
+end
 
 -- Localized 3.3.5a spell names & icons cached once via GetSpellInfo
 local function SpellMeta(spellID, fallbackName)
@@ -67,8 +79,9 @@ local S = {
     GOUGE               = SpellMeta(1776,  "Gouge"),
     CHEAP_SHOT          = SpellMeta(1833,  "Cheap Shot"),
     KIDNEY_SHOT         = SpellMeta(8643,  "Kidney Shot"),
-    DEADLY_POISON       = SpellMeta(57970, "Deadly Poison"),
-    WOUND_POISON        = SpellMeta(57975, "Wound Poison"),
+    -- Rank 1 IDs provide clean rank-free localized base names across all 3.3.5a locales
+    DEADLY_POISON       = SpellMeta(2818,  "Deadly Poison"),
+    WOUND_POISON        = SpellMeta(13218, "Wound Poison"),
     FAN_OF_KNIVES       = SpellMeta(51723, "Fan of Knives"),
 
     -- Combat Cooldowns
@@ -121,6 +134,36 @@ local S = {
     STONEFORM           = SpellMeta(20594, "Stoneform"),
 }
 ns.Spells = S
+
+-- Explicit 3.3.5a debuff spell-ID tables for all ranks & all client locales
+local DEADLY_POISON_IDS = {
+    [2818]  = true, -- Rank 1
+    [2819]  = true, -- Rank 2
+    [11353] = true, -- Rank 3
+    [11354] = true, -- Rank 4
+    [25349] = true, -- Rank 5
+    [26968] = true, -- Rank 6
+    [27187] = true, -- Rank 7
+    [57969] = true, -- Rank 8
+    [57970] = true, -- Rank 9
+}
+
+local WOUND_POISON_IDS = {
+    [13218] = true, -- Rank 1
+    [13222] = true, -- Rank 2
+    [13223] = true, -- Rank 3
+    [13224] = true, -- Rank 4
+    [27189] = true, -- Rank 5
+    [57974] = true, -- Rank 6
+    [57975] = true, -- Rank 7
+}
+
+-- Reusable unit list for Tricks of the Trade range checks (avoids per-tick allocation)
+local TRICKS_UNITS = { "target", "focus", "targettarget" }
+
+-- Reusable aura entry pools (zero table allocations during RefreshState scans)
+local buffPool = {}
+local debuffPool = {}
 
 -- Localized Engineering profession name (4036 = Apprentice Engineering)
 local ENG_SKILL_NAME = GetSpellInfo(4036) or "Engineering"
@@ -225,10 +268,13 @@ ns.state = {
     anyDebuffs = {},
 }
 
-local function WipeTable(t)
-    for k in pairs(t) do
-        t[k] = nil
+-- Plain prefix helper (safe for any locale/punctuation without Lua regex patterns)
+local function StartsWith(str, prefix)
+    if not str or not prefix or prefix == "" then
+        return false
     end
+    local len = #prefix
+    return #str >= len and strsub(str, 1, len) == prefix
 end
 
 -- In 3.3.5a, GetSpellInfo(spellName) returns non-nil only if the spell is learned in the active spellbook
@@ -354,9 +400,8 @@ function Trackers:IsOutOfRange(spellName)
         end
         return false
     elseif spellName == S.TRICKS.name then
-        local units = { "target", "focus", "targettarget" }
-        for i = 1, #units do
-            local u = units[i]
+        for i = 1, 3 do
+            local u = TRICKS_UNITS[i]
             if UnitExists(u) and UnitIsFriend("player", u) and (not UnitIsUnit("player", u)) and (not UnitIsDeadOrGhost(u)) then
                 return IsSpellInRange(S.TRICKS.name, u) == 0
             end
@@ -372,7 +417,7 @@ function Trackers:IsOutOfRange(spellName)
     return false
 end
 
--- Single-pass aura & unit state capture
+-- Single-pass aura & unit state capture (uses pooled entry tables for zero per-tick GC churn)
 function Trackers:RefreshState()
     local st = ns.state
     local now = GetTime()
@@ -431,26 +476,32 @@ function Trackers:RefreshState()
         local hasTimer = (expTime ~= nil and expTime > 0)
         local rem = hasTimer and (expTime - now) or 0
         if rem < 0 then rem = 0 end
-        local entry = {
-            name = name,
-            icon = icon,
-            count = count or 0,
-            duration = duration or 0,
-            expirationTime = expTime or 0,
-            remaining = rem,
-            hasTimer = hasTimer,
-            spellId = spellId,
-        }
+
+        local entry = buffPool[i]
+        if not entry then
+            entry = {}
+            buffPool[i] = entry
+        end
+        entry.name = name
+        entry.icon = icon
+        entry.count = count or 0
+        entry.duration = duration or 0
+        entry.expirationTime = expTime or 0
+        entry.remaining = rem
+        entry.hasTimer = hasTimer
+        entry.spellId = spellId
+
         st.playerBuffs[name] = entry
         if spellId then
             st.playerBuffs[spellId] = entry
         end
     end
 
-    st.isStealthed = (IsStealthed and IsStealthed())
-        or (st.playerBuffs[S.STEALTH.name] ~= nil)
+    -- Keep true Stealth/Vanish separate from Shadow Dance so Dance expires cleanly in lookahead
+    local hasDance = (st.playerBuffs[S.SHADOW_DANCE.name] ~= nil)
+    local hasTrueStealth = (st.playerBuffs[S.STEALTH.name] ~= nil)
         or (st.playerBuffs[S.VANISH.name] ~= nil)
-        or (st.playerBuffs[S.SHADOW_DANCE.name] ~= nil)
+    st.isStealthed = hasTrueStealth or ((IsStealthed and IsStealthed() and not hasDance) and true or false)
     st.lustRemaining = self:GetLustRemaining()
 
     -- Sample boss1..boss4 health for TTD even while swapped onto encounter adds
@@ -496,17 +547,21 @@ function Trackers:RefreshState()
             local hasTimer = (expTime ~= nil and expTime > 0)
             local rem = hasTimer and (expTime - now) or 0
             if rem < 0 then rem = 0 end
-            local entry = {
-                name = name,
-                icon = icon,
-                count = count or 0,
-                duration = duration or 0,
-                expirationTime = expTime or 0,
-                remaining = rem,
-                hasTimer = hasTimer,
-                caster = caster,
-                spellId = spellId,
-            }
+
+            local entry = debuffPool[i]
+            if not entry then
+                entry = {}
+                debuffPool[i] = entry
+            end
+            entry.name = name
+            entry.icon = icon
+            entry.count = count or 0
+            entry.duration = duration or 0
+            entry.expirationTime = expTime or 0
+            entry.remaining = rem
+            entry.hasTimer = hasTimer
+            entry.caster = caster
+            entry.spellId = spellId
 
             if BLEED_NAMES[name] then
                 st.targetHasBleed = true
@@ -524,12 +579,12 @@ function Trackers:RefreshState()
                 if spellId then
                     st.myDebuffs[spellId] = entry
                 end
-                -- Match Deadly Poison / Wound Poison regardless of rank suffix
-                if (dpBase ~= "" and strfind(name, "^" .. dpBase)) or strfind(name, "^Deadly Poison") then
+                -- Match Deadly / Wound Poison across all ranks and all locales via ID table + Rank 1 base-name fallback
+                if (spellId and DEADLY_POISON_IDS[spellId]) or StartsWith(name, dpBase) then
                     st.deadlyPoisonStacks = (count and count > 0) and count or 1
                     st.deadlyPoisonRem = rem
                     st.myDebuffs[dpBase] = entry
-                elseif (wpBase ~= "" and strfind(name, "^" .. wpBase)) or strfind(name, "^Wound Poison") then
+                elseif (spellId and WOUND_POISON_IDS[spellId]) or StartsWith(name, wpBase) then
                     st.myDebuffs[wpBase] = entry
                 end
             end
@@ -820,7 +875,7 @@ function Trackers:EvaluateTracker(key)
     return nil
 end
 
--- Called every 0.06s by Core.lua (and immediately on target swap)
+-- Called every 0.06s by Core.lua (and on coalesced aura/combat events)
 function Trackers:Update()
     self:RefreshState()
 
