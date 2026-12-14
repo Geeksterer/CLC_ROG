@@ -316,7 +316,7 @@ function UI:Initialize()
     castSpellText:SetText("")
     self.castSpellText = castSpellText
 
-    -- Target-of-Target Pill (sits flush to the right of the cast bar — catches Defile target swap!)
+    -- Target-of-Target Pill (sits flush to the right of the cast bar - catches Defile target swap!)
     local castTargetBox = CreateFrame("Frame", "CLC_ROG_TargetCastTarget", castRow)
     castTargetBox:SetPoint("TOPRIGHT", castRow, "TOPRIGHT", 0, 0)
     castTargetBox:SetWidth(CASTTARGET_WIDTH)
@@ -911,7 +911,7 @@ function UI:UpdatePoisonAlert()
     if missingMH or missingOH then
         local msg
         if missingMH and missingOH then
-            msg = "|cffffffffNO POISONS — APPLY MH & OH|r"
+            msg = "|cffffffffNO POISONS - APPLY MH & OH|r"
         elseif missingMH then
             msg = "|cffffffffMISSING MAIN-HAND POISON|r"
         else
@@ -960,7 +960,7 @@ function UI:UpdateTargetCastTarget(force)
     self.targetCast.lastTargetGUID = ttGUID
 
     if not ttGUID then
-        self.castTargetBox.text:SetText("|cff777777—|r")
+        self.castTargetBox.text:SetText("|cff777777-|r")
         self.castTargetBox:SetBackdropColor(0.06, 0.06, 0.09, 0.95)
         self.castTargetBox:SetBackdropBorderColor(0.65, 0.52, 0.18, 0.9)
         self.castTargetBox.flashMode = nil
@@ -969,7 +969,7 @@ function UI:UpdateTargetCastTarget(force)
     end
 
     if UnitIsUnit("targettarget", "player") then
-        self.castTargetBox.text:SetText("|cffffffff» YOU «|r")
+        self.castTargetBox.text:SetText("|cffffffff>> YOU <<|r")
         self.castTargetBox:SetBackdropColor(0.62, 0.05, 0.05, 0.98)
         self.castTargetBox:SetBackdropBorderColor(1.0, 0.22, 0.18, 1.0)
         self.castTargetBox.flashMode = "URGENT"
@@ -1305,7 +1305,7 @@ function UI:SetTestMode(enabled)
         self:SetTrackerSlot(1, ns:GetSpellIcon(6774), 14.2, 0, true, nil)
         self:SetTrackerSlot(2, ns:GetSpellIcon(48672), 0, 0, false, nil)
         self:SetTrackerSlot(3, ns:GetSpellIcon(8647), 21.5, 0, true, nil)
-        self:SetTrackerSlot(4, ns:GetSpellIcon(57970), 9.4, 5, true, nil)
+        self:SetTrackerSlot(4, ns:GetSpellIcon(2818), 9.4, 5, true, nil)
         self:SetTrackerSlot(5, ns:GetSpellIcon(57934), 0, 0, true, nil)
         self:SetTrackerSlot(6, nil)
 
@@ -1329,7 +1329,7 @@ function UI:SetTestMode(enabled)
         self:SetTrackerSlot(1, ns:GetSpellIcon(51662), 4.1, 0, true, "URGENT")
         self:SetTrackerSlot(2, ns:GetSpellIcon(6774), 16.0, 0, true, nil)
         self:SetTrackerSlot(3, ns:GetSpellIcon(57993), 3.4, 0, true, "PROC")
-        self:SetTrackerSlot(4, ns:GetSpellIcon(57970), 10.2, 5, true, nil)
+        self:SetTrackerSlot(4, ns:GetSpellIcon(2818), 10.2, 5, true, nil)
         self:SetTrackerSlot(5, ns:GetSpellIcon(8647), 0, 0, false, nil)
         self:SetTrackerSlot(6, ns:GetSpellIcon(57934), 14.0, 0, false, nil)
 
@@ -1353,7 +1353,7 @@ function UI:SetTestMode(enabled)
         self:SetTrackerSlot(1, ns:GetSpellIcon(6774), 15.6, 0, true, nil)
         self:SetTrackerSlot(2, ns:GetSpellIcon(48672), 3.2, 0, true, "URGENT")
         self:SetTrackerSlot(3, ns:GetSpellIcon(48660), 11.4, 0, true, nil)
-        self:SetTrackerSlot(4, ns:GetSpellIcon(57970), 8.9, 5, true, nil)
+        self:SetTrackerSlot(4, ns:GetSpellIcon(2818), 8.9, 5, true, nil)
         self:SetTrackerSlot(5, ns:GetSpellIcon(8647), 0, 0, false, nil)
         self:SetTrackerSlot(6, ns:GetSpellIcon(57934), 0, 0, true, nil)
 
@@ -1402,7 +1402,7 @@ function UI:SetTestMode(enabled)
         self.castBar:SetStatusBarColor(0.55, 0.55, 0.60, 1)
         self.castBarBg:SetBackdropBorderColor(0.65, 0.65, 0.72, 0.95)
         self.castBar:SetValue(0.32)
-        self.castTargetBox.text:SetText("|cffffffff» YOU «|r")
+        self.castTargetBox.text:SetText("|cffffffff>> YOU <<|r")
         self.castTargetBox:SetBackdropColor(0.62, 0.05, 0.05, 0.98)
         self.castTargetBox:SetBackdropBorderColor(1.0, 0.22, 0.18, 1.0)
         self.castTargetBox.flashMode = "URGENT"
